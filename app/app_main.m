@@ -24,6 +24,17 @@
 // the core thread reports a download that ended or paused, the delegate hears of it on the main thread
 static void YZDownloadObserver(unsigned identifier, int state, void *context);
 
+static BOOL YZLaunchWithJit;
+
+static void YZRecordJavaScriptReady(void) {
+    [YZCrash note:@"launch: javascriptcore ready"];
+    // what the engine runs, so a crash record that ends in generated code says which tiers could have made it
+    yozora_jit_info jit;
+    yozora_jit_info_read(&jit);
+    [YZCrash note:[NSString stringWithFormat:@"jit: %s baseline %d dfg %d ftl %d regexp %d concurrent %d pool %llu of %llu",
+                   jit.compiled ? "built" : "not built", jit.active, jit.dfg, jit.ftl, jit.regexp, jit.concurrent, jit.pool_used, jit.pool_size]];
+}
+
 static void YZWriteClipboard(const char *bytes, size_t length) {
     NSString *text = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
     if (!text)
@@ -155,9 +166,7 @@ static void YZProbeWirelessData(void) {
     [_splash didMoveToParentViewController:root];
     self.window.rootViewController = root;
     [self.window makeKeyAndVisible];
-    // making the browser blocks this thread for a second and what the screen was not given by then is not
-    // drawn before it ends, so the splash is laid out, started and sent first (the animation runs in the
-    // render server and goes on) and the browser is made after
+    // send the splash layers to the render server before making the browser
     [_splash.view layoutIfNeeded];
     [_splash play];
     [CATransaction flush];
@@ -168,6 +177,24 @@ static void YZProbeWirelessData(void) {
 }
 
 - (void)startBrowser {
+    if (YZLaunchWithJit) {
+        [self finishStartingBrowser];
+        return;
+    }
+    // an interpreter launch must show its first frame while the engine starts
+    [YZCrash note:@"launch: javascriptcore start"];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        @autoreleasepool {
+            yozora_initialize_javascript();
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            YZRecordJavaScriptReady();
+            [self finishStartingBrowser];
+        });
+    });
+}
+
+- (void)finishStartingBrowser {
     [YZCrash note:@"launch: building browser"];
     _browser = [[YZBrowserController alloc] init];
     UIViewController *root = self.window.rootViewController;
@@ -468,15 +495,14 @@ int main(int argc, char **argv) {
     // started here so a launch that dies in the engine start still has a log
     [YZLog setCapturing:[YZSettings logging]];
     // the jit is chosen while JavaScriptCore starts, so the setting is read here and a change in the settings counts at the next launch
-    yozora_set_jit_requested([YZSettings beginJitStart] ? 1 : 0);
-    [YZCrash note:@"launch: javascriptcore start"];
-    yozora_initialize_javascript();
-    [YZCrash note:@"launch: javascriptcore ready"];
-    // what the engine runs, so a crash record that ends in generated code says which tiers could have made it
-    yozora_jit_info jit;
-    yozora_jit_info_read(&jit);
-    [YZCrash note:[NSString stringWithFormat:@"jit: %s baseline %d dfg %d ftl %d regexp %d concurrent %d pool %llu of %llu",
-                   jit.compiled ? "built" : "not built", jit.active, jit.dfg, jit.ftl, jit.regexp, jit.concurrent, jit.pool_used, jit.pool_size]];
+    YZLaunchWithJit = [YZSettings beginJitStart];
+    yozora_set_jit_requested(YZLaunchWithJit ? 1 : 0);
+    if (YZLaunchWithJit) {
+        // initialize before UIKit can reserve the process's executable mapping
+        [YZCrash note:@"launch: javascriptcore start"];
+        yozora_initialize_javascript();
+        YZRecordJavaScriptReady();
+    }
     int result = UIApplicationMain(argc, argv, nil, NSStringFromClass([YZAppDelegate class]));
     [pool drain];
     return result;
