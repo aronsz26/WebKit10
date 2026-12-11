@@ -81,7 +81,7 @@ slices = ["armv7"]
 output = "build/armv7/Yozora"
 # manual reference counting, every warning is an error, the same flags cmake gave the Yozora target
 cflags = ["-fno-objc-arc", "-fno-strict-aliasing", "-fno-exceptions", "-fPIE", "-std=gnu17", "-O3", "-DNDEBUG",
-          "-Wall", "-Wextra", "-Werror", "-Icore", "-Icore/core"]
+          "-Wall", "-Wextra", "-Werror", "-Icore", "-Icore/core", "-I${DEPS}/${slice}/web/include"]
 # the response file holds YozoraCore, WebCore, JavaScriptCore, the dependency archives, libc++ and the frameworks in
 # the order cmake linked them; CoreLocation is named here as well because a tree configured before the location
 # code did not list it. SystemConfiguration is for the network watcher of the economy setting (YZSettings.m)
@@ -120,7 +120,7 @@ slices = ["arm64"]
 output = "build/arm64/Yozora"
 # manual reference counting, every warning is an error, the same flags cmake gave the Yozora target
 cflags = ["-fno-objc-arc", "-fno-strict-aliasing", "-fno-exceptions", "-fPIE", "-std=gnu17", "-O3", "-DNDEBUG",
-          "-Wall", "-Wextra", "-Werror", "-Icore", "-Icore/core"]
+          "-Wall", "-Wextra", "-Werror", "-Icore", "-Icore/core", "-I${DEPS}/${slice}/web/include"]
 # the response file holds YozoraCore, WebCore, JavaScriptCore, the dependency archives, libc++ and the frameworks in
 # the order cmake linked them; CoreLocation is named here as well because a tree configured before the location
 # code did not list it. SystemConfiguration is for the network watcher of the economy setting (YZSettings.m)
@@ -159,7 +159,7 @@ slices = ["armv7", "arm64"]
 output = "build/both/${slice}/Yozora"
 # manual reference counting, every warning is an error, the same flags cmake gave the Yozora target
 cflags = ["-fno-objc-arc", "-fno-strict-aliasing", "-fno-exceptions", "-fPIE", "-std=gnu17", "-O3", "-DNDEBUG",
-          "-Wall", "-Wextra", "-Werror", "-Icore", "-Icore/core"]
+          "-Wall", "-Wextra", "-Werror", "-Icore", "-Icore/core", "-I${DEPS}/${slice}/web/include"]
 # the response file holds YozoraCore, WebCore, JavaScriptCore, the dependency archives, libc++ and the frameworks in
 # the order cmake linked them; CoreLocation is named here as well because a tree configured before the location
 # code did not list it. SystemConfiguration is for the network watcher of the economy setting (YZSettings.m)
@@ -2870,6 +2870,12 @@ sanitize = "address,undefined"
 [test.signin]
 src = ["tests/test_signin.c", "core/yozora_signin.c"]
 cflags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O1", "-g", "-Icore"]
+sanitize = "address,undefined"
+
+[test.auth_crypto]
+src = ["tests/test_auth_crypto.c"]
+cflags = ["-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O1", "-g", "-Icore"]
+libs = ["crypto"]
 sanitize = "address,undefined"
 
 [test.clock]

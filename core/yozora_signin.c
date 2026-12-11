@@ -10,7 +10,7 @@
 /* schemes the callback must never use: a page can navigate to them, the system or Yozora owns them */
 static const char *const blocked_schemes[] = {
     "http", "https", "javascript", "data", "file", "blob", "about", "view-source", "ws", "wss", "ftp", "filesystem",
-    "itms-services", "yozora-auth", "mailto", "tel", "sms", "facetime"
+    "itms-services", "yozora-auth", "yozora-auth-v2", "mailto", "tel", "sms", "facetime"
 };
 
 static int lower(int c)
@@ -122,7 +122,7 @@ static int cookie_name_ok(const char *name)
 }
 
 typedef struct {
-    int seen_url, seen_callback, seen_until, seen_cookie, seen_state;
+    int seen_url, seen_callback, seen_until, seen_cookie, seen_state, seen_key;
 } seen_fields;
 
 /* stores one decoded field. a repeated key is ambiguous, so it is malformed */
@@ -142,31 +142,49 @@ static int take_field(yozora_signin_request *out, seen_fields *seen, const char 
     FIELD("cookie", cookie, seen_cookie)
     FIELD("state", state, seen_state)
 #undef FIELD
+    if (out->encrypted && key_length == 3 && memcmp(key, "key", 3) == 0) {
+        if (seen->seen_key || value_length != 64)
+            return 0;
+        seen->seen_key = 1;
+        for (size_t i = 0; i < 32; ++i) {
+            unsigned char hi = (unsigned char)value[i * 2];
+            unsigned char lo = (unsigned char)value[i * 2 + 1];
+            if (strchr("0123456789abcdef", hi) == NULL || strchr("0123456789abcdef", lo) == NULL)
+                return 0;
+            out->public_key[i] = (unsigned char)((hex_value(hi) << 4) | hex_value(lo));
+        }
+        return 1;
+    }
     /* a field of a later version is ignored */
     return 1;
 }
 
 yozora_signin_status yozora_signin_parse(const char *link, yozora_signin_request *out)
 {
-    static const char prefix[] = "yozora-auth://start";
+    const char *prefix = "yozora-auth://start";
     if (!out)
         return YOZORA_SIGNIN_MALFORMED;
     memset(out, 0, sizeof *out);
-    if (!link || !starts_with_ci(link, "yozora-auth:"))
+    int encrypted = link && starts_with_ci(link, "yozora-auth-v2:");
+    if (encrypted) {
+        prefix = "yozora-auth-v2://start";
+    } else if (!link || !starts_with_ci(link, "yozora-auth:")) {
         return YOZORA_SIGNIN_NOT_SIGNIN;
+    }
     size_t length = 0;
     while (length <= LINK_CAP && link[length])
         ++length;
     if (length > LINK_CAP || !starts_with_ci(link, prefix))
         return YOZORA_SIGNIN_MALFORMED;
-    const char *at = link + sizeof prefix - 1;
+    const char *at = link + strlen(prefix);
     if (*at == '/')
         ++at;
     if (*at != '?')
         return YOZORA_SIGNIN_MALFORMED;
     ++at;
+    out->encrypted = encrypted;
     const char *end = at + strcspn(at, "#");
-    seen_fields seen = { 0, 0, 0, 0, 0 };
+    seen_fields seen = { 0 };
     while (at < end) {
         size_t pair = (size_t)(end - at);
         const char *amp = memchr(at, '&', pair);
@@ -185,7 +203,9 @@ yozora_signin_status yozora_signin_parse(const char *link, yozora_signin_request
         at += pair + (amp ? 1 : 0);
     }
     yozora_signin_status status = YOZORA_SIGNIN_OK;
-    if (!web_address(out->url) || (out->until[0] && strncmp(out->url, out->until, strlen(out->until)) == 0))
+    if (out->encrypted && (!seen.seen_key || !out->state[0]))
+        status = YOZORA_SIGNIN_MALFORMED;
+    else if (!web_address(out->url) || (out->until[0] && strncmp(out->url, out->until, strlen(out->until)) == 0))
         status = YOZORA_SIGNIN_BAD_URL;
     else if (!callback_scheme_ok(out->callback))
         status = YOZORA_SIGNIN_BAD_CALLBACK;
@@ -277,7 +297,7 @@ size_t yozora_signin_result(const yozora_signin_request *request, yozora_signin_
     if (!out || !capacity)
         return 0;
     out[0] = '\0';
-    if (!request || !request->callback[0])
+    if (!request || request->encrypted || !request->callback[0])
         return 0;
     builder b = { out, capacity, 0, 0 };
     put_text(&b, request->callback);

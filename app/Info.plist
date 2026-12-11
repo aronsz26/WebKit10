@@ -109,6 +109,7 @@
             <key>CFBundleURLName</key><string>com.sqmrak.yozora.signin</string>
             <key>CFBundleURLSchemes</key><array>
                 <string>yozora-auth</string>
+                <string>yozora-auth-v2</string>
             </array>
         </dict>
     </array>

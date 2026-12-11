@@ -2,6 +2,7 @@
 #import "YZStrings.h"
 #include <string.h>
 #include "yozora_address.h"
+#include "yozora_auth_crypto.h"
 #include "yozora_core.h"
 
 // the buffer the cookie header is read into, a longer one is reported as too large and never cut
@@ -72,7 +73,41 @@
     });
 }
 
+- (NSURL *)sealedResultForOutcome:(yozora_signin_outcome)outcome address:(NSString *)address cookies:(NSString *)cookies {
+    NSString *status = outcome == YOZORA_SIGNIN_DONE ? @"done" :
+        (outcome == YOZORA_SIGNIN_CANCELLED ? @"cancelled" : @"too_large");
+    NSDictionary *fields = @{
+        @"status": status, @"url": address ?: @"",
+        @"cookies": outcome == YOZORA_SIGNIN_DONE ? (cookies ?: @"") : @"",
+        @"state": [NSString stringWithUTF8String:_request.state]
+    };
+    NSData *plain = [NSJSONSerialization dataWithJSONObject:fields options:0 error:NULL];
+    if ([plain length] > YOZORA_AUTH_MAX_PAYLOAD && outcome == YOZORA_SIGNIN_DONE)
+        return [self sealedResultForOutcome:YOZORA_SIGNIN_TOO_LARGE address:address cookies:nil];
+    if ([plain length] == 0 || [plain length] > YOZORA_AUTH_MAX_PAYLOAD)
+        return nil;
+
+    NSMutableData *wire = [NSMutableData dataWithLength:[plain length] + YOZORA_AUTH_OVERHEAD];
+    if (!yozora_auth_seal(_request.public_key, [plain bytes], [plain length], [wire mutableBytes], [wire length]))
+        return nil;
+    char encoded[YOZORA_AUTH_MAX_WIRE];
+    if (!yozora_auth_wire_encode([wire bytes], [wire length], encoded, sizeof encoded))
+        return nil;
+
+    NSString *callback = [NSString stringWithUTF8String:_request.callback];
+    NSString *separator = @"?";
+    if ([callback hasSuffix:@"?"] || [callback hasSuffix:@"&"])
+        separator = @"";
+    else if ([callback rangeOfString:@"?"].location != NSNotFound)
+        separator = @"&";
+    if ([callback length] + [separator length] + 7 + strlen(encoded) >= YOZORA_AUTH_MAX_WIRE)
+        return nil;
+    return [NSURL URLWithString:[NSString stringWithFormat:@"%@%@sealed=%s", callback, separator, encoded]];
+}
+
 - (NSURL *)resultURLForOutcome:(yozora_signin_outcome)outcome address:(NSString *)address cookies:(NSString *)cookies {
+    if (_request.encrypted)
+        return [self sealedResultForOutcome:outcome address:address cookies:cookies];
     char out[YOZORA_SIGNIN_RESULT_CAP];
     const char *page = [address UTF8String];
     size_t length = yozora_signin_result(&_request, outcome, page, [cookies UTF8String], out, sizeof out);

@@ -212,6 +212,22 @@ static void check_large_cookies(void)
     free(cookies);
 }
 
+static void check_encrypted_request(void)
+{
+    yozora_signin_request request;
+    char out[512];
+    const char *prefix = "yozora-auth-v2://start?url=https%3A%2F%2Fa.com&callback=app%3A&cookie=s&state=nonce";
+    assert(yozora_signin_parse(prefix, &request) == YOZORA_SIGNIN_MALFORMED);
+    char link[512];
+    snprintf(link, sizeof link, "%s&key=%064d", prefix, 1);
+    assert(yozora_signin_parse(link, &request) == YOZORA_SIGNIN_OK);
+    assert(request.encrypted && request.public_key[31] == 1);
+    assert(yozora_signin_result(&request, YOZORA_SIGNIN_DONE, "https://a.com/", "s=secret", out, sizeof out) == 0);
+    assert(out[0] == '\0');
+    link[strlen(link) - 1] = 'z';
+    assert(yozora_signin_parse(link, &request) == YOZORA_SIGNIN_MALFORMED);
+}
+
 int main(void)
 {
     check_parse();
@@ -220,6 +236,7 @@ int main(void)
     check_finished();
     check_result();
     check_large_cookies();
+    check_encrypted_request();
     puts("signin: parsing, caps, end conditions, answers and capacity limits passed");
     return 0;
 }

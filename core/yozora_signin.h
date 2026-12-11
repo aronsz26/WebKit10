@@ -42,6 +42,8 @@ typedef struct {
     /* or when the cookies for the page include a cookie of this name with a value, empty for none */
     char cookie[YOZORA_SIGNIN_COOKIE_NAME_CAP];
     char state[YOZORA_SIGNIN_STATE_CAP];
+    unsigned char public_key[32];
+    int encrypted;
 } yozora_signin_request;
 
 typedef enum {

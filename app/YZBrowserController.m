@@ -994,7 +994,7 @@ static void YZOpenInOtherApp(NSURL *url, BOOL universalOnly, void (^done)(BOOL o
 
 - (BOOL)openExternalURL:(NSURL *)url {
     NSString *scheme = [[url scheme] lowercaseString];
-    if ([scheme isEqualToString:@"yozora-auth"])
+    if ([scheme isEqualToString:@"yozora-auth"] || [scheme isEqualToString:@"yozora-auth-v2"])
         return [self beginSignInFromURL:url];
     if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])
         return NO;

@@ -39,6 +39,24 @@ a cancelled answer has no cookies. `too_large` has the address and no cookies.
 
 the callback link is opened with `openURL` (`openURL:options:completionHandler:` where it exists).
 
+## encrypted return
+
+callers that can use the encrypted API register `yozora-auth-v2` in
+`LSApplicationQueriesSchemes`. use `yozora-auth-v2://start` with the same fields,
+a fresh state and a `key` field containing a fresh X25519 public key as
+64 lowercase hex characters. keep the private key in the caller's keychain
+until the reply arrives or the request expires.
+
+the callback carries one `sealed` parameter instead of plaintext cookies.
+it is padded base64url of the sender's 32-byte ephemeral public key, a 12-byte
+nonce, the AES-256-GCM ciphertext and the 16-byte tag, in that order. the GCM
+key uses HKDF-SHA256 with salt `yozora-auth-v2`, the X25519 shared secret as input
+and the sender's public key followed by the recipient's as info. the plaintext
+is a UTF-8 JSON object with string fields `status`, `url`, `cookies` and `state`.
+the caller checks the state and consumes the private key after a valid answer.
+the query carries no credentials even when another app receives the callback.
+use the system's source application identity when available to check the sender.
+
 ## what it does not do
 
 - the tab is private, not a separate session: cookies of other private tabs that are open at the same time are in the same store and can match
