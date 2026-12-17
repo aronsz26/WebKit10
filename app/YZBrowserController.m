@@ -2519,7 +2519,7 @@ typedef enum { YZHomeActionBackground, YZHomeActionAdd, YZHomeActionRemove, YZHo
             [self presentHomeBackground];
             break;
         case YZHomeActionAdd:
-            [self askForSiteToAdd];
+            [self askForBookmarkWithURL:nil title:nil];
             break;
         case YZHomeActionRemove:
             if (!favorite)
@@ -2573,29 +2573,37 @@ typedef enum { YZHomeActionBackground, YZHomeActionAdd, YZHomeActionRemove, YZHo
     [_input becomeFirstResponder];
 }
 
-// the plus tile: a card with one field. only an address of a site is kept, the text that would be searched for is refused
 - (void)homeViewDidTapAdd:(YZHomeView *)view {
     (void)view;
-    [self askForSiteToAdd];
+    [self askForBookmarkWithURL:nil title:nil];
 }
 
-- (void)askForSiteToAdd {
+- (void)askForBookmarkWithURL:(NSString *)url title:(NSString *)title {
     if (_addSiteDialog || self.presentedViewController)
         return;
     __block YZBrowserController *me = self;
-    _addSiteDialog = [[YZDialog dialogWithTitle:YZT(@"Добавить веб-сайт") message:nil cancelTitle:YZT(@"Отмена") confirmTitle:YZT(@"Добавить") destructive:NO
+    NSString *heading = url ? YZT(@"Добавить в избранное") : YZT(@"Добавить веб-сайт");
+    _addSiteDialog = [[YZDialog dialogWithTitle:heading message:nil cancelTitle:YZT(@"Отмена") confirmTitle:YZT(@"Добавить") destructive:NO
                                         handler:^(NSInteger index, NSArray *texts) {
         [me->_addSiteDialog release];
         me->_addSiteDialog = nil;
-        if (index != 1 || ![texts count])
+        if (index != 1 || [texts count] != (url ? 1u : 2u))
             return;
-        [me addSiteWithText:[texts objectAtIndex:0]];
+        NSString *name = [[texts lastObject] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (url)
+            [me saveBookmarkWithURL:url title:[name length] ? name : title];
+        else
+            [me addSiteWithText:[texts objectAtIndex:0] title:name];
     }] retain];
-    [_addSiteDialog setFieldPlaceholders:[NSArray arrayWithObject:YZT(@"Адрес сайта")] secureIndex:-1];
+    if (url) {
+        [_addSiteDialog setFieldPlaceholders:[NSArray arrayWithObject:YZT(@"Название")] secureIndex:-1];
+        [_addSiteDialog setFieldTexts:[NSArray arrayWithObject:title ?: @""]];
+    } else
+        [_addSiteDialog setFieldPlaceholders:[NSArray arrayWithObjects:YZT(@"Адрес сайта"), YZT(@"Название"), nil] secureIndex:-1];
     [_addSiteDialog showInView:self.view];
 }
 
-- (void)addSiteWithText:(NSString *)text {
+- (void)addSiteWithText:(NSString *)text title:(NSString *)title {
     NSString *typed = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     char address[YOZORA_URL_CAP], host[256];
     if (![typed length] || yozora_address_resolve([typed UTF8String], [YZSettings searchEngine], address, sizeof address) != YOZORA_ADDRESS_URL) {
@@ -2603,7 +2611,8 @@ typedef enum { YZHomeActionBackground, YZHomeActionAdd, YZHomeActionRemove, YZHo
         return;
     }
     NSString *url = [NSString stringWithUTF8String:address];
-    NSString *title = yozora_address_host(address, host, sizeof host) ? [NSString stringWithUTF8String:host] : url;
+    if (![title length])
+        title = yozora_address_host(address, host, sizeof host) ? [NSString stringWithUTF8String:host] : url;
     if (![_store addBookmarkWithURL:url title:title]) {
         [self showError:YZT(@"Не удалось добавить сайт")];
         return;
@@ -2919,17 +2928,23 @@ static UIColor *YZColorFromCSS(NSString *text) {
     NSString *url = [self currentURL];
     if (![url length] || !_store)
         return;
-    BOOL ok = [_store isBookmarked:url] ? [_store removeBookmarkWithURL:url]
-                                        : [_store addBookmarkWithURL:url title:[[self currentTab] title]];
-    if (!ok)
-        [self showError:YZT(@"Не удалось сохранить в избранное")];
-    else {
-        // the star wobbles when a bookmark is made or removed
-        [self updateChromeForced:YES];
-        [YZTheme animateFeedbackOfView:_starButton.imageView];
+    if (![_store isBookmarked:url]) {
+        [self askForBookmarkWithURL:url title:[[self currentTab] title]];
         return;
     }
+    [self finishBookmarkChange:[_store removeBookmarkWithURL:url]];
+}
+
+- (void)saveBookmarkWithURL:(NSString *)url title:(NSString *)title {
+    [self finishBookmarkChange:[_store addBookmarkWithURL:url title:title]];
+}
+
+- (void)finishBookmarkChange:(BOOL)ok {
     [self updateChromeForced:YES];
+    if (ok)
+        [YZTheme animateFeedbackOfView:_starButton.imageView];
+    else
+        [self showError:YZT(@"Не удалось сохранить в избранное")];
 }
 
 - (void)sharePressed {

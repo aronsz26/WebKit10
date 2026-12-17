@@ -119,11 +119,13 @@ static void disk_store(void) {
     assert(yozora_store_open(directory, &store) == YOZORA_OK);
     assert(stat(database, &attributes) == 0 && (attributes.st_mode & 0777) == 0600);
     assert(yozora_store_visit(store, "https://example.test/a", "saved", 1234567890123LL) == YOZORA_OK);
-    assert(yozora_store_bookmark(store, "https://example.test/a", "saved bookmark", 1234567890123LL) == YOZORA_OK);
+    assert(yozora_store_bookmark(store, "https://example.test/a", "Мой плеер", 1234567890123LL) == YOZORA_OK);
     assert(yozora_store_close(store) == YOZORA_OK);
     assert(yozora_store_open(directory, &store) == YOZORA_OK);
     assert(yozora_store_history(store, 0, records, 2, &count) == YOZORA_OK && count == 1);
     assert(records[0].time_ms == 1234567890123LL && strcmp(records[0].title, "saved") == 0);
+    assert(yozora_store_bookmarks(store, 0, records, 2, &count) == YOZORA_OK && count == 1);
+    assert(strcmp(records[0].title, "Мой плеер") == 0);
 
     assert(sqlite3_open(database, &db) == SQLITE_OK);
     sql(db, "BEGIN IMMEDIATE");
