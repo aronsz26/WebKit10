@@ -94,7 +94,7 @@ entitlements = "${ENTITLEMENTS}"
 ldflags = ["-nostartfiles", "${CRT_V7}"]
 [[target.app-armv7.src]]
 files = [
-  "app/app_main.m", "app/YZBrowserController.m", "app/YZPageView.m", "app/YZSceneView.m", "app/YZTheme.m",
+  "app/app_main.m", "app/YZGamepad.m", "app/YZBrowserController.m", "app/YZPageView.m", "app/YZSceneView.m", "app/YZTheme.m",
   "app/YZMotion.m", "app/YZSystemSheet.m", "app/YZControls.m", "app/YZFavicons.m", "app/YZStore.m", "app/YZTab.m", "app/YZHomeView.m",
   "app/YZErrorPage.m", "app/YZTabsView.m", "app/YZMenuView.m", "app/YZPopupMenu.m", "app/YZAppIcon.m", "app/YZClassic.m", "app/YZListController.m", "app/YZDownloadsController.m",
   "app/YZSettings.m", "app/YZSettingsController.m", "app/YZStrings.m", "app/YZLocation.m", "app/YZVideoController.m",
@@ -133,7 +133,7 @@ entitlements = "${ENTITLEMENTS}"
 ldflags = ["-Wl,-sdk_version,${SDK_V64_VERSION}"]
 [[target.app-arm64.src]]
 files = [
-  "app/app_main.m", "app/YZBrowserController.m", "app/YZPageView.m", "app/YZSceneView.m", "app/YZTheme.m",
+  "app/app_main.m", "app/YZGamepad.m", "app/YZBrowserController.m", "app/YZPageView.m", "app/YZSceneView.m", "app/YZTheme.m",
   "app/YZMotion.m", "app/YZSystemSheet.m", "app/YZControls.m", "app/YZFavicons.m", "app/YZStore.m", "app/YZTab.m", "app/YZHomeView.m",
   "app/YZErrorPage.m", "app/YZTabsView.m", "app/YZMenuView.m", "app/YZPopupMenu.m", "app/YZAppIcon.m", "app/YZClassic.m", "app/YZListController.m", "app/YZDownloadsController.m",
   "app/YZSettings.m", "app/YZSettingsController.m", "app/YZStrings.m", "app/YZLocation.m", "app/YZVideoController.m",
@@ -174,7 +174,7 @@ ldflags = ["-nostartfiles", "${CRT_V7}"]
 ldflags = ["-Wl,-sdk_version,${SDK_V64_VERSION}"]
 [[target.app.src]]
 files = [
-  "app/app_main.m", "app/YZBrowserController.m", "app/YZPageView.m", "app/YZSceneView.m", "app/YZTheme.m",
+  "app/app_main.m", "app/YZGamepad.m", "app/YZBrowserController.m", "app/YZPageView.m", "app/YZSceneView.m", "app/YZTheme.m",
   "app/YZMotion.m", "app/YZSystemSheet.m", "app/YZControls.m", "app/YZFavicons.m", "app/YZStore.m", "app/YZTab.m", "app/YZHomeView.m",
   "app/YZErrorPage.m", "app/YZTabsView.m", "app/YZMenuView.m", "app/YZPopupMenu.m", "app/YZAppIcon.m", "app/YZClassic.m", "app/YZListController.m", "app/YZDownloadsController.m",
   "app/YZSettings.m", "app/YZSettingsController.m", "app/YZStrings.m", "app/YZLocation.m", "app/YZVideoController.m",
@@ -3065,7 +3065,7 @@ run = [["bash", "scripts/build_webcore_ios.sh", "webcore"],
        ["python3", "-B", "scripts/export_link_line.py", "${WEB}/armv7", "build/armv7/link.rsp"]]
 needs = ["core-tools", "core-deps", "text-deps", "web-deps"]
 env = { YOZORA_TC = "${TC}", YOZORA_SDK_V7 = "${SDK_V7}", YOZORA_SDK_V64 = "${SDK_V64}", YOZORA_SLICES = "armv7", YOZORA_BUILD_APP = "0", YOZORA_WEBCORE_IOS_BUILD = "${WEB}" }
-inputs = ["core/**/*.c", "core/**/*.cpp", "core/**/*.h", "core/**/*.hpp", "core/webgl/*.py", "core/*.cmake", "core/patches/*.patch",
+inputs = ["core/core/yozora_gamepad.js", "core/**/*.c", "core/**/*.cpp", "core/**/*.h", "core/**/*.hpp", "core/webgl/*.py", "core/*.cmake", "core/patches/*.patch",
           "core/*.json", "scripts/build_webcore_ios.sh", "scripts/apply_core_patches.py", "scripts/export_link_line.py"]
 outputs = ["build/armv7/link.rsp"]
 keep = true
@@ -3075,7 +3075,7 @@ run = [["bash", "scripts/build_webcore_ios.sh", "webcore"],
        ["python3", "-B", "scripts/export_link_line.py", "${WEB}/arm64", "build/arm64/link.rsp"]]
 needs = ["core-tools", "core-deps", "text-deps", "web-deps"]
 env = { YOZORA_TC = "${TC}", YOZORA_SDK_V7 = "${SDK_V7}", YOZORA_SDK_V64 = "${SDK_V64}", YOZORA_SLICES = "arm64", YOZORA_BUILD_APP = "0", YOZORA_WEBCORE_IOS_BUILD = "${WEB}" }
-inputs = ["core/core/*.mm", "core/**/*.c", "core/**/*.cpp", "core/**/*.h", "core/**/*.hpp", "core/webgl/*.py", "core/*.cmake", "core/patches/*.patch",
+inputs = ["core/core/*.mm", "core/core/yozora_gamepad.js", "core/**/*.c", "core/**/*.cpp", "core/**/*.h", "core/**/*.hpp", "core/webgl/*.py", "core/*.cmake", "core/patches/*.patch",
           "core/*.json", "scripts/build_webcore_ios.sh", "scripts/apply_core_patches.py", "scripts/export_link_line.py"]
 outputs = ["build/arm64/link.rsp"]
 keep = true

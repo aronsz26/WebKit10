@@ -1,4 +1,5 @@
 #include "yozora_core.h"
+#include "YozoraGamepad.h"
 #include "yozora_crash.h"
 #include "yozora_sampler.h"
 #include <skia/core/SkBitmap.h>
@@ -254,6 +255,12 @@ int main(int argc, char** argv)
         std::fputs("yozora-render: site header refused\n", stderr);
         return 2;
     }
+    if (std::getenv("YOZORA_RENDER_GAMEPAD"))
+        yozora_set_gamepad_reader([](const yozora_core*, yozora_gamepad* pad) {
+            pad->axes[1] = -0.5f;
+            pad->buttons[0] = 1;
+            return 1;
+        });
     auto* core = yozora_core_create(argv[1], argv[2], error, sizeof(error));
     if (!core) {
         std::fprintf(stderr, "yozora-render: %s\n", error);

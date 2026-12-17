@@ -26,7 +26,12 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = b"<title>loaded</title><script>document.title=navigator.userAgent; if(location.pathname==='/custom') fetch('/echo')</script>"
-        if self.path == "/desktop":
+        if self.path == "/pad":
+            body = b"""<script>
+const pad = navigator.getGamepads()[0];
+document.title = 'pad ' + pad.axes[1] + ' ' + pad.buttons[0].pressed;
+</script>"""
+        elif self.path == "/desktop":
             expected = base64.b64encode(agent.encode()).decode()
             body = f"<script>document.title=navigator.platform+' '+(navigator.userAgent===atob('{expected}'))</script>".encode()
         elif self.path == "/iframe":
@@ -68,6 +73,8 @@ with tempfile.TemporaryDirectory() as directory:
                                   env=dict(environment, **overrides), capture_output=True, text=True, timeout=60)
 
         try:
+            pad = run("/pad", YOZORA_RENDER_GAMEPAD="1")
+            assert pad.returncode == 0 and "title pad -0.5 true" in pad.stderr, pad.stderr
             desktop = run("/desktop", YOZORA_RENDER_DESKTOP="1", YOZORA_RENDER_HEADER_DISABLED="1")
             ua = first.requests[-1][1]
             assert "Macintosh" in ua and "Mobile/" not in ua and "title MacIntel true" in desktop.stderr, desktop.stderr

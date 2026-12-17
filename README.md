@@ -30,6 +30,10 @@ see [docs/webkit.md](docs/webkit.md), [docs/javascript.md](docs/javascript.md), 
 
 for WhatsApp Web, choose settings > Site version > As on a PC, then open `https://web.whatsapp.com/` again. a custom User agent takes precedence over the site version.
 
+## controller input
+
+experimental on iOS 8 and later. a focused top-level HTTPS page can poll `navigator.getGamepads()` for one extended MFi controller. press a button while the page polls. connection events follow polling. no vibration or WebRTC.
+
 ## the web platform
 
 - webgl 1 and webgl 2 over the opengl es of the system, always on

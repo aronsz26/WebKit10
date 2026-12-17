@@ -6,6 +6,7 @@ function(yozora_add_core)
         "${yozora_root}/core/core/YozoraRaster.cpp"
         "${yozora_root}/core/core/yozora_scene_animation.c"
         "${yozora_root}/core/core/YozoraPageClient.cpp"
+        "${yozora_root}/core/core/YozoraGamepad.cpp"
         "${yozora_root}/core/core/YozoraLoaderStrategy.cpp"
         "${yozora_root}/core/core/YozoraHttpCache.cpp"
         "${yozora_root}/core/core/YozoraCookies.cpp"
@@ -85,7 +86,7 @@ function(yozora_add_core)
     file(WRITE "${CMAKE_BINARY_DIR}/yozora_translate_script.inc" "R\"YZJS(${yozora_translate_js})YZJS\"")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${yozora_root}/core/core/yozora_translate.js")
     # reader mode and saving a page: Readability (Apache 2.0, core/core/yozora_readability.js) and the two scripts that use it, the same way
-    foreach (yozora_tool_script readability reader snapshot)
+    foreach (yozora_tool_script readability reader snapshot gamepad)
         file(READ "${yozora_root}/core/core/yozora_${yozora_tool_script}.js" yozora_tool_js)
         file(WRITE "${CMAKE_BINARY_DIR}/yozora_${yozora_tool_script}_script.inc" "R\"YZJS(${yozora_tool_js})YZJS\"")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${yozora_root}/core/core/yozora_${yozora_tool_script}.js")
@@ -139,6 +140,7 @@ function(yozora_add_core)
         target_link_options(yozora-render PRIVATE "LINKER:-dead_strip")
         add_executable(Yozora
             "${yozora_root}/app/app_main.m"
+            "${yozora_root}/app/YZGamepad.m"
             "${yozora_root}/app/YZBrowserController.m"
             "${yozora_root}/app/YZPageView.m"
             "${yozora_root}/app/YZSceneView.m"

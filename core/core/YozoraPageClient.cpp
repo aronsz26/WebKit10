@@ -45,6 +45,7 @@
 #include "ViewportArguments.h"
 #include "yozora_useragent.h"
 #include "YozoraUserscripts.h"
+#include "YozoraGamepad.h"
 #include "yozora_zoom.h"
 #include "EmptyFrameLoaderClient.h"
 #include "FileChooser.h"
@@ -410,6 +411,7 @@ public:
         if (auto* global = m_frame.script().globalObject(world))
             yozora_wasm_js_install(::toRef(static_cast<JSC::JSGlobalObject*>(global)));
 #endif
+        yozora_install_gamepad(m_frame, world);
         YozoraUserscripts::inject(m_frame);
     }
     bool canHandleRequest(const ResourceRequest& request) const final

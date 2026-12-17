@@ -3,6 +3,7 @@
 #endif
 #import <UIKit/UIKit.h>
 #import "YZBrowserController.h"
+#import "YZGamepad.h"
 #import "YZCrash.h"
 #import "YZCompat.h"
 #import "YZLog.h"
@@ -195,6 +196,7 @@ static void YZProbeWirelessData(void) {
 }
 
 - (void)finishStartingBrowser {
+    YZGamepadStart();
     [YZCrash note:@"launch: building browser"];
     _browser = [[YZBrowserController alloc] init];
     UIViewController *root = self.window.rootViewController;
@@ -255,6 +257,11 @@ static void YZProbeWirelessData(void) {
     _pendingURL = [url retain];
     return YES;
 }
+- (void)applicationWillResignActive:(UIApplication *)application {
+    (void)application;
+    YZGamepadReset();
+}
+
 - (void)applicationDidBecomeActive:(UIApplication *)application {
     (void)application;
 #if defined(__arm64__)

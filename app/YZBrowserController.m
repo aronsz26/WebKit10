@@ -1,5 +1,6 @@
 #import <objc/message.h>
 #import "YZBrowserController.h"
+#import "YZGamepad.h"
 #import "YZCertificates.h"
 #import "YZHomeElementsEditor.h"
 #import "YZClassic.h"
@@ -2172,6 +2173,10 @@ static const CGFloat YZTabStripHeight = 44;
 - (void)pumpCore:(CADisplayLink *)link {
     if (!_core)
         return;
+    if (!self.presentedViewController)
+        YZGamepadFrame(_core);
+    else if (!_popupController)
+        YZGamepadReset();
     [self watchAuthQuestions];
     [self watchGeolocation];
     [self watchNotifications];
