@@ -118,6 +118,8 @@ the log holds the addresses of the pages that were open, so read it before posti
 
 ## install
 
+on a jailbroken device, add <https://sqmrak.github.io/sqmrakdev/> to Cydia, Sileo or Zebra. choose Yozora (arm64) for 64-bit iOS 7 and later or Yozora (armv7) for 32-bit iOS 5 and later.
+
 build the ipa, see below, and install it with your sideloading tool, or build the deb (`meow build deb`) for a jailbroken phone.
 
 ## build
