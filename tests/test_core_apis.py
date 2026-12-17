@@ -15,7 +15,7 @@ PAGE = b"""<!doctype html><html><head><meta charset=utf-8><title>apis</title></h
 var available = typeof indexedDB === 'object' && typeof IDBKeyRange === 'function' && ('indexedDB' in window) && !!indexedDB.open('apis');
 requestAnimationFrame(function () {
     // sites feature-test Notification inside animation callbacks and event handlers
-    var notifications = typeof Notification === 'undefined' && !('Notification' in window);
+    var notifications = typeof Notification === 'function' && Notification.permission === 'default';
     document.body.style.background = available && notifications ? '#0000ff' : '#ff0000';
 });
 </script></body></html>"""
@@ -48,7 +48,7 @@ def main():
         pixel = bytes(rows[height // 2][width // 2 * 4:width // 2 * 4 + 4])
         assert pixel == bytes([0, 0, 255, 255]), pixel
     server.shutdown()
-    print("core apis: indexedDB opens, Notification is absent and reading them does not abort")
+    print("core apis: indexedDB opens, notifications require permission on a fresh origin")
 
 
 if __name__ == "__main__":
