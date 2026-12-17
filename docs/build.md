@@ -28,6 +28,7 @@ a build tree keeps the absolute path it was configured in. after the source tree
 meow build            # core-fetch, core-tools, core-deps, text-deps, web-deps, WebKit, the app, both ipas
 meow build ipa        # one ipa with both slices
 meow build ipa-trollstore    # build/ipa/Yozora-trollstore.ipa, sandboxed arm64, interpreter only
+meow build ipa-filza         # build/ipa/Yozora-filza.ipa, sandboxed armv7 and arm64, interpreter only
 meow build app --slice arm64
 ```
 

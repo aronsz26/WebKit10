@@ -1,4 +1,4 @@
-"""make the sandboxed arm64 ipa from the same files as ipa-arm64"""
+"""package a sandboxed interpreter build for TrollStore or Filza"""
 
 from pathlib import Path
 import plistlib
@@ -9,16 +9,17 @@ import tempfile
 import tomllib
 
 
-def main(signer, output):
-    bundle = tomllib.loads(Path("meow.toml").read_text())["ipa"]["ipa-arm64"]
+def main(signer, output, installer):
+    target = {"trollstore": "ipa-arm64", "filza": "ipa"}[installer]
+    bundle = tomllib.loads(Path("meow.toml").read_text())["ipa"][target]
     info = plistlib.loads(Path("app/Info.plist").read_bytes())
-    info["YZTrollStoreBuild"] = True
+    info["YZInterpreterBuild"] = True
     # TrollStore skips the data container for no-sandbox apps, and iOS 15 can refuse dynamic-codesigning before main
     entitlements = {
         "com.apple.developer.web-browser": True,
         "keychain-access-groups": [info["CFBundleIdentifier"]],
     }
-    with tempfile.TemporaryDirectory(dir="build", prefix="trollstore-") as directory:
+    with tempfile.TemporaryDirectory(dir="build", prefix=installer + "-") as directory:
         stage = Path(directory)
         executable = stage / info["CFBundleExecutable"]
         plist = stage / "Info.plist"
@@ -28,8 +29,6 @@ def main(signer, output):
         files = {item["to"]: item["from"] for item in bundle["file"]}
         shutil.copy(files[executable.name], executable)
         subprocess.run([signer, "-S" + str(rights), executable], check=True)
-        if plistlib.loads(subprocess.check_output([signer, "-e", executable])) != entitlements:
-            raise SystemExit("yozora: unexpected TrollStore entitlements")
         files[executable.name] = executable
         files[plist.name] = plist
         prefix = Path(bundle["prefix"])

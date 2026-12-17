@@ -2986,10 +2986,17 @@ inputs = ["core/wasm/*", "tests/test_wasm.py"]
 
 [step.ipa-trollstore]
 needs = ["release-arm64"]
-run = [["python3", "-B", "scripts/build_trollstore.py", "${MEOW_LDID}", "build/ipa/Yozora-trollstore.ipa"],
-       ["python3", "-B", "tests/test_trollstore.py", "build/ipa/Yozora-trollstore.ipa", "${TC}"]]
-inputs = ["app/**/*", "build/arm64/Yozora", "scripts/build_trollstore.py", "tests/test_trollstore.py", "meow.toml"]
+run = [["python3", "-B", "scripts/build_interpreter_ipa.py", "${MEOW_LDID}", "build/ipa/Yozora-trollstore.ipa", "trollstore"],
+       ["python3", "-B", "tests/test_interpreter_ipa.py", "build/ipa/Yozora-trollstore.ipa", "${TC}", "trollstore"]]
+inputs = ["app/**/*", "build/arm64/Yozora", "scripts/build_interpreter_ipa.py", "tests/test_interpreter_ipa.py", "meow.toml"]
 outputs = ["build/ipa/Yozora-trollstore.ipa"]
+
+[step.ipa-filza]
+needs = ["release-universal"]
+run = [["python3", "-B", "scripts/build_interpreter_ipa.py", "${MEOW_LDID}", "build/ipa/Yozora-filza.ipa", "filza"],
+       ["python3", "-B", "tests/test_interpreter_ipa.py", "build/ipa/Yozora-filza.ipa", "${TC}", "filza"]]
+inputs = ["app/**/*", "build/Yozora", "scripts/build_interpreter_ipa.py", "tests/test_interpreter_ipa.py", "meow.toml"]
+outputs = ["build/ipa/Yozora-filza.ipa"]
 
 # the WebKit sources of core/source.json, the host gperf and the cross dependencies; each script wipes and refills its
 # own directory, so the steps run only while their outputs are missing (`meow clean NAME` then `meow build NAME` forces one)

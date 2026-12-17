@@ -1334,7 +1334,7 @@ static NSArray *YZSiteHeaders;
     NSNumber *(^row)(YZRow) = ^(YZRow kind) { return [NSNumber numberWithInt:kind]; };
     NSMutableArray *developer = [NSMutableArray arrayWithObjects:YZT(@"Для разработчиков"), row(YZRowDebug), row(YZRowLogging),
         row(YZRowLogOpen), row(YZRowZombies), row(YZRowUnlockDesigns), nil];
-    if (![YZSettings isTrollStoreBuild])
+    if (![YZSettings isInterpreterBuild])
         [developer addObject:row(YZRowJit)];
     [developer addObjectsFromArray:[NSArray arrayWithObjects:row(YZRowJitState), row(YZRowSiteHeaders), YZMetalRows nil]];
     return [NSArray arrayWithObjects:

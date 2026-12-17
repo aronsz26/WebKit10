@@ -4199,7 +4199,7 @@ static UIImage *YZSuggestionMark(void) {
         return;
     }
 #if defined(__arm64__)
-    if ([YZSettings isTrollStoreBuild] || [YZSettings jitAnswered])
+    if ([YZSettings isInterpreterBuild] || [YZSettings jitAnswered])
         return;
     _jitDialog = [[YZDialog dialogWithTitle:YZT(@"Включить JIT?")
                                     message:YZT(@"JIT ускоряет сайты с тяжёлым JavaScript. На некоторых версиях iOS с ним возникают трудности и запуск может оборваться: тогда при следующем запуске он выключится сам. Выбор вступит в силу после перезапуска приложения.")
