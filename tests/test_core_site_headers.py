@@ -1,4 +1,5 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
 import os
 from pathlib import Path
 import ssl
@@ -25,7 +26,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = b"<title>loaded</title><script>document.title=navigator.userAgent; if(location.pathname==='/custom') fetch('/echo')</script>"
-        if self.path == "/iframe":
+        if self.path == "/desktop":
+            expected = base64.b64encode(agent.encode()).decode()
+            body = f"<script>document.title=navigator.platform+' '+(navigator.userAgent===atob('{expected}'))</script>".encode()
+        elif self.path == "/iframe":
             body = f'<iframe src="{self.server.other}/frame"></iframe>'.encode()
         elif self.path == "/frame":
             body = f'<script>fetch("{self.server.other}/from-frame", {{mode: "no-cors"}})</script>'.encode()
@@ -64,6 +68,9 @@ with tempfile.TemporaryDirectory() as directory:
                                   env=dict(environment, **overrides), capture_output=True, text=True, timeout=60)
 
         try:
+            desktop = run("/desktop", YOZORA_RENDER_DESKTOP="1", YOZORA_RENDER_HEADER_DISABLED="1")
+            ua = first.requests[-1][1]
+            assert "Macintosh" in ua and "Mobile/" not in ua and "title MacIntel true" in desktop.stderr, desktop.stderr
             direct = run("/")
             assert direct.returncode == 0 and f"title {agent}" in direct.stderr, direct.stderr
             redirect = run("/redirect")

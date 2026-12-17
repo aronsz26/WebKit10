@@ -26,6 +26,10 @@ an old phone is not slow, its browser is old. yozora throws the browser away and
 
 see [docs/webkit.md](docs/webkit.md), [docs/javascript.md](docs/javascript.md), [docs/graphics.md](docs/graphics.md).
 
+## desktop sites
+
+for WhatsApp Web, choose settings > Site version > As on a PC, then open `https://web.whatsapp.com/` again. a custom User agent takes precedence over the site version.
+
 ## the web platform
 
 - webgl 1 and webgl 2 over the opengl es of the system, always on

@@ -259,6 +259,8 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "yozora-render: %s\n", error);
         return 1;
     }
+    if (std::getenv("YOZORA_RENDER_DESKTOP"))
+        yozora_core_set_desktop(core, 1);
     // what an earlier run stored is deleted before the page runs, as the clear site data setting does
     if (std::getenv("YOZORA_RENDER_CLEAR_SITE_DATA"))
         yozora_clear_site_data();
