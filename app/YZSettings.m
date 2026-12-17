@@ -459,7 +459,13 @@ static void YZClearAccent(BOOL isPrivate) {
 // the armv7 jit ran pages on a phone. the arm64 one has not run on a device and ios 15 and later may refuse or
 // kill the executable mapping while javascriptcore starts, before the crash recorder of a launch could say so,
 // so a new install runs arm64 in the interpreter until the switch in developer settings is turned on
++ (BOOL)isTrollStoreBuild {
+    return [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"YZTrollStoreBuild"] boolValue];
+}
+
 + (BOOL)jit {
+    if ([self isTrollStoreBuild])
+        return NO;
 #if defined(__arm64__)
     return [self boolForKey:YZJitKey defaultValue:NO];
 #else
@@ -540,6 +546,9 @@ static NSString *const YZHomeGradientKey = @"YZHomeGradient";
 // a launch that died while JavaScriptCore started leaves the mark, and the executable mapping is the likely
 // cause: the next launch runs without the jit instead of dying again before the person can reach the switch
 + (BOOL)beginJitStart {
+    // the interpreter build shares preferences with the regular ipa, leave its jit choice and recovery mark alone
+    if ([self isTrollStoreBuild])
+        return NO;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     // the start mark below only covers the start of the engine, and the generated code that does not run on a phone
     // fails later, after the browser is up. any crash of the run before turns the jit off, whatever the thread was doing
@@ -578,6 +587,8 @@ static NSString *const YZHomeGradientKey = @"YZHomeGradient";
 }
 
 + (void)endJitStart {
+    if ([self isTrollStoreBuild])
+        return;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if (![defaults objectForKey:YZJitStartingKey])
         return;

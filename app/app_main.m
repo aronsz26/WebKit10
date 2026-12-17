@@ -489,7 +489,8 @@ int main(int argc, char **argv) {
     // the class and the selector (and every NSLog of the app) then reaches the log file
     setenv("CFLOG_FORCE_STDERR", "1", 1);
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    YZUseWritableHome();
+    if (![YZSettings isTrollStoreBuild])
+        YZUseWritableHome();
     // before JavaScriptCore: its start maps the jit region and a signal there happened ahead of the recorder
     // that used to be installed in didFinishLaunching, so a launch crash on a new ios left no file at all
     [YZCrash install];

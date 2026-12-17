@@ -1332,12 +1332,17 @@ static NSArray *YZSiteHeaders;
 
 - (NSArray *)buildSections {
     NSNumber *(^row)(YZRow) = ^(YZRow kind) { return [NSNumber numberWithInt:kind]; };
+    NSMutableArray *developer = [NSMutableArray arrayWithObjects:YZT(@"Для разработчиков"), row(YZRowDebug), row(YZRowLogging),
+        row(YZRowLogOpen), row(YZRowZombies), row(YZRowUnlockDesigns), nil];
+    if (![YZSettings isTrollStoreBuild])
+        [developer addObject:row(YZRowJit)];
+    [developer addObjectsFromArray:[NSArray arrayWithObjects:row(YZRowJitState), row(YZRowSiteHeaders), YZMetalRows nil]];
     return [NSArray arrayWithObjects:
         [self generalSection:row],
         [NSArray arrayWithObjects:YZT(@"Приватность и безопасность"), row(YZRowBlockTrackers), row(YZRowAdblockRules), row(YZRowPasswords), row(YZRowSitePermissions), row(YZRowDns), row(YZRowUserAgent), row(YZRowUserscripts), row(YZRowCertificates), row(YZRowBlockThirdPartyCookies),
          row(YZRowSaveHistory), row(YZRowClearHistory), row(YZRowClearSiteData), nil],
         [NSArray arrayWithObjects:YZT(@"Страницы"), row(YZRowJavascript), row(YZRowEconomy), row(YZRowEconomyMobile), row(YZRowReduceMotion), row(YZRowWebFonts), nil],
-        [NSArray arrayWithObjects:YZT(@"Для разработчиков"), row(YZRowDebug), row(YZRowLogging), row(YZRowLogOpen), row(YZRowZombies), row(YZRowUnlockDesigns), row(YZRowJit), row(YZRowJitState), row(YZRowSiteHeaders), YZMetalRows nil],
+        developer,
         [NSArray arrayWithObjects:YZT(@"О программе"), row(YZRowUpdate), row(YZRowAbout), nil],
         nil];
 }

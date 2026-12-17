@@ -136,6 +136,7 @@ enum { YZHomePartLogo, YZHomePartName, YZHomePartSearch, YZHomePartRecent };
 + (BOOL)unlockAllDesigns;
 + (void)setUnlockAllDesigns:(BOOL)enabled;
 + (void)setZombies:(BOOL)enabled;
++ (BOOL)isTrollStoreBuild;
 + (BOOL)jit;
 /* tiles painted by the gpu on arm64 from ios 11, on by default, applies at once */
 + (BOOL)metal;
