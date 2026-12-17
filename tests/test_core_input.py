@@ -13,6 +13,8 @@ requests = []
 PAGE = b"""<!doctype html><html><head><meta charset=utf-8><title>start</title>
 <style>body{margin:0}input,button,textarea,a{position:absolute;left:10px;width:200px;height:30px;box-sizing:border-box;margin:0;font:14px sans-serif;display:block}</style></head><body>
 <button style="top:10px" onclick="document.title='clicked'">go</button>
+<button style="top:290px" ontouchstart="document.title='down'" ontouchend="event.preventDefault();document.title+=' up'" onclick="document.title+=' click'">play</button>
+<button style="top:365px" ontouchend="document.title='up'" onclick="document.title+=' click'">pause</button>
 <form action="/result" method="get"><input name=q style="top:60px" oninput="document.title='v:'+this.value"></form>
 <textarea style="top:110px;height:60px" oninput="document.title='t:'+this.value.replace(/\\n/g,'|')"></textarea>
 <a href="/result?link=1" style="top:200px">link</a>
@@ -57,6 +59,10 @@ def main():
     # a tap is a full click for the page scripts
     kinds, title, _ = render(binary, port, "tap:50,25")
     assert (kinds, title) == ([0], "clicked"), (kinds, title)
+    _, title, _ = render(binary, port, "tap:50,305")
+    assert title == "down up", title
+    _, title, _ = render(binary, port, "tap:50,380")
+    assert title == "up click", title
     # a text field asks for the keyboard and gets typed text and backspace
     kinds, title, _ = render(binary, port, "tap:50,75;type:hi there;delete;delete")
     assert kinds == [1, 1, 1, 1] and title == "v:hi the", (kinds, title)

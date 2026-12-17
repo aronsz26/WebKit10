@@ -2151,27 +2151,6 @@ static void click_at(yozora_core& core, int x, int document_y)
     core.rendering = true;
 }
 
-extern "C" void yozora_core_tap(yozora_core* core, int x, int y)
-{
-    if (!core)
-        return;
-    int document_y = yozora_core_scroll_y(core) + y;
-    YozoraCoreThread::post([core, x, document_y] { click_at(*core, x, document_y); });
-}
-
-extern "C" void yozora_core_long_press_release(yozora_core* core, int x, int y)
-{
-    if (!core)
-        return;
-    int document_y = yozora_core_scroll_y(core) + y;
-    YozoraCoreThread::post([core, x, document_y] {
-        if (!core->press_passes_through)
-            return;
-        core->press_passes_through = false;
-        click_at(*core, x, document_y);
-    });
-}
-
 // one finger as the page sees it, the shape of the synthetic touch of EventHandler that is private to its file
 class YozoraTouchPoint final : public PlatformTouchPoint {
 public:
@@ -2198,6 +2177,48 @@ public:
     }
 };
 
+static bool send_touch(LocalFrame& frame, PlatformEvent::Type type, PlatformTouchPoint::State state, const IntPoint& point)
+{
+    YozoraTouchEvent event(type, state, point);
+    const auto handled = frame.eventHandler().handleTouchEvent(event);
+    return handled.has_value() && handled.value();
+}
+
+extern "C" void yozora_core_tap(yozora_core* core, int x, int y)
+{
+    if (!core)
+        return;
+    int document_y = yozora_core_scroll_y(core) + y;
+    YozoraCoreThread::post([core, x, document_y] {
+        RefPtr frame = core->page->localMainFrame();
+        if (!frame || !frame->view())
+            return;
+        RefPtr document = frame->document();
+        IntPoint point(x, document_y - frame->view()->scrollPosition().y());
+        core->rendering = true;
+        bool startPrevented = send_touch(*frame, PlatformEvent::Type::TouchStart, PlatformTouchPoint::TouchPressed, point);
+        if (!frame->view() || frame->document() != document.get())
+            return;
+        // a player that cancels either touch already handled the tap, a click would toggle it back
+        bool endPrevented = send_touch(*frame, PlatformEvent::Type::TouchEnd, PlatformTouchPoint::TouchReleased, point);
+        if (!startPrevented && !endPrevented && frame->document() == document.get() && core->page->localMainFrame() == frame.get())
+            click_at(*core, x, document_y);
+    });
+}
+
+extern "C" void yozora_core_long_press_release(yozora_core* core, int x, int y)
+{
+    if (!core)
+        return;
+    int document_y = yozora_core_scroll_y(core) + y;
+    YozoraCoreThread::post([core, x, document_y] {
+        if (!core->press_passes_through)
+            return;
+        core->press_passes_through = false;
+        click_at(*core, x, document_y);
+    });
+}
+
 extern "C" void yozora_core_touch(yozora_core* core, int phase, int x, int y)
 {
     if (!core || phase < 0 || phase > 3)
@@ -2210,10 +2231,7 @@ extern "C" void yozora_core_touch(yozora_core* core, int phase, int x, int y)
         IntPoint point(x, document_y - frame->view()->scrollPosition().y());
         static constexpr PlatformEvent::Type types[] = { PlatformEvent::Type::TouchStart, PlatformEvent::Type::TouchMove, PlatformEvent::Type::TouchEnd, PlatformEvent::Type::TouchCancel };
         static constexpr PlatformTouchPoint::State states[] = { PlatformTouchPoint::TouchPressed, PlatformTouchPoint::TouchMoved, PlatformTouchPoint::TouchReleased, PlatformTouchPoint::TouchCancelled };
-        YozoraTouchEvent event(types[phase], states[phase], point);
-        // a const result takes the lvalue overloads of WTF::Expected, the rvalue ones of value_or do not compile
-        const auto handled = frame->eventHandler().handleTouchEvent(event);
-        bool prevented = handled.has_value() && handled.value();
+        bool prevented = send_touch(*frame, types[phase], states[phase], point);
         pthread_mutex_lock(&core->lock);
         // a new gesture starts unclaimed, a claim lasts until the finger leaves
         if (phase == 0)
