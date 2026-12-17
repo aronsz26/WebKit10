@@ -22,6 +22,10 @@ function(yozora_add_ios_page)
     list(FILTER yozora_links EXCLUDE REGEX "TARGET_OBJECTS:")
     set_property(TARGET WebCore PROPERTY INTERFACE_LINK_LIBRARIES "${yozora_links}")
     target_link_libraries(WebCore PUBLIC "-framework CFNetwork")
+    if (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        # ios 8 libSystem exports the complex multiply helper only on armv7
+        target_sources(WebCore PRIVATE "${YOZORA_LLVM_SRC}/compiler-rt/lib/builtins/muldc3.c")
+    endif ()
     set(yozora_test_api "${CMAKE_SOURCE_DIR}/Tools/TestWebKitAPI/Tests/WebCore")
     configure_file("${WEBCORE_DIR}/testing/TestPage.h"
         "${CMAKE_BINARY_DIR}/yozora-test-headers/WebCoreTestSupport/TestPage.h" COPYONLY)

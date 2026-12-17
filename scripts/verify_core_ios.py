@@ -46,6 +46,8 @@ def inspect(otool, path, nm=None):
                            "_openat", "_fchmodat", "_fstatat", "_utimensat", "_futimens",
                            "_pthread_cond_clockwait"}
             unavailable.update({"__dyld_get_image_uuid", "_dyld_image_header_containing_address"})
+            if arch == "arm64":
+                unavailable.update({"___muldc3", "___divdc3"})
             unsafe = symbols & unavailable
             unsafe.update(symbol for symbol in symbols if symbol.startswith(("_os_log", "__os_log")))
             if unsafe:
