@@ -43,6 +43,30 @@ static Yozora::RecordedLayer layer(uint64_t id, uint64_t parent, float width, fl
     return layer;
 }
 
+static void testGrowingLayer()
+{
+    Yozora::Raster raster(1024 * 1024);
+    auto source = std::make_shared<Yozora::Scene>();
+    source->width = source->height = 120;
+    source->generation = 1;
+    source->layers.push_back(layer(1, 0, 120, 120, SK_ColorGREEN));
+    source->layers[0].state.height = 60;
+    raster.submit(source);
+    auto* before = waitScene(raster);
+    assert(yozora_scene_layers(before)[0].tiles[0].height == 60);
+    yozora_scene_release(before);
+
+    // layout exposes more of the same recording without changing its version
+    auto grown = std::make_shared<Yozora::Scene>(*source);
+    grown->generation = 2;
+    grown->layers[0].state.height = 120;
+    raster.submit(grown);
+    auto* after = waitScene(raster);
+    const auto& view = yozora_scene_layers(after)[0];
+    assert(view.tile_count == 1 && view.tiles[0].height == 120);
+    yozora_scene_release(after);
+}
+
 static void testPartialDamage()
 {
     auto raster = std::make_unique<Yozora::Raster>(24 * 1024 * 1024);
@@ -1028,6 +1052,7 @@ int main(int argc, char** argv)
         return 0;
     }
     assert(argc == 1);
+    testGrowingLayer();
     testPartialDamage();
     testTransparentTileDamage();
     testTileVersionLookup();

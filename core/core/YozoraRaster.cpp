@@ -110,7 +110,8 @@ constexpr size_t minimumTileCharge = 512;
 
 using Clock = std::chrono::steady_clock;
 // keep a tile's versions together so damage lookup skips unrelated layers and coordinates
-using Key = std::tuple<uint64_t, int, int, unsigned, uint64_t>;
+// layout can expose more of an edge tile without changing the recorded picture
+using Key = std::tuple<uint64_t, int, int, unsigned, unsigned, unsigned, uint64_t>;
 // a tile with no pixel has no image: pages keep screen sized containers with nothing drawn and each would
 // hold half a megabyte at scale 2 for a transparent frame. the entry only remembers the tile is empty so it
 // is not drawn again
@@ -835,7 +836,7 @@ struct Raster::State {
                     size_t charge = std::max(bytes, minimumTileCharge);
                     bool over = charge > byte_limit - std::min(pixel_bytes, byte_limit);
                     unsigned scale_key = static_cast<unsigned>(source.scale * 1024);
-                    Key key { layer.id, x, y, scale_key, recorded.version };
+                    Key key { layer.id, x, y, scale_key, width, height, recorded.version };
                     auto found = cache.find(key);
                     // the page is moving and this screen tile has no crisp picture yet: a cheaper
                     // tile is made in its place, cheaper by the square of the scale and there in time,
@@ -849,7 +850,7 @@ struct Raster::State {
                         // a tile that is not on screen yet is only made inside the budget, as every tile beyond the screen
                         if (!visible && low_charge > byte_limit - std::min(pixel_bytes, byte_limit))
                             continue;
-                        Key low_key { layer.id, x, y, static_cast<unsigned>(low_scale * 1024), recorded.version };
+                        Key low_key { layer.id, x, y, static_cast<unsigned>(low_scale * 1024), low_width, low_height, recorded.version };
                         auto low = cache.find(low_key);
                         if (low != cache.end()) {
                             low->second.used = ++sequence;
@@ -897,10 +898,11 @@ struct Raster::State {
                     yozora_damage changes { };
                     if (found == cache.end() && !recorded.changes.empty()) {
                         uint64_t first_version = recorded.changes.front().version;
-                        Key first { layer.id, x, y, scale_key, first_version ? first_version - 1 : 0 };
+                        Key first { layer.id, x, y, scale_key, width, height, first_version ? first_version - 1 : 0 };
                         for (auto old = cache.lower_bound(first); old != cache.end(); ++old) {
-                            auto [id, tx, ty, scale, version] = old->first;
-                            if (id != layer.id || tx != x || ty != y || scale != scale_key || version >= recorded.version)
+                            auto [id, tx, ty, scale, old_width, old_height, version] = old->first;
+                            if (id != layer.id || tx != x || ty != y || scale != scale_key
+                                || old_width != width || old_height != height || version >= recorded.version)
                                 break;
                             yozora_damage damage { };
                             for (auto& change : recorded.changes) {
