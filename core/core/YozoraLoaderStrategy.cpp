@@ -298,7 +298,7 @@ public:
     }
     void start()
     {
-        if (!m_loader || !m_holdsSlot || m_request || m_deferred || m_lookup || m_replaying)
+        if (!m_loader || !m_holdsSlot || m_request || m_deferred || m_lookup || m_replaying || m_waitingForRedirect)
             return;
         if (!m_started)
             m_started = WTF::MonotonicTime::now();
@@ -572,7 +572,7 @@ private:
         if (response.httpVersion >= CURL_HTTP_VERSION_2_0)
             m_scheduler.hostMultiplexes(hostKey());
         ResourceResponse parsed(response);
-        if (parsed.isRedirection() && parsed.httpStatusCode() != 304) {
+        if (parsed.isRedirection() && !parsed.httpHeaderField(HTTPHeaderName::Location).isNull()) {
             if (++m_redirects > 20)
                 return fail(load_error(loader->url(), 1, "Too many redirects"_s));
             ResourceRequest redirected(loader->request());
@@ -594,7 +594,9 @@ private:
             }
             if (loader->url().protocolIs("https"_s) && next.protocolIs("http"_s))
                 redirected.clearHTTPReferrer();
-            if (parsed.httpStatusCode() == 303 || ((parsed.httpStatusCode() == 301 || parsed.httpStatusCode() == 302) && redirected.httpMethod() == "POST"_s)) {
+            int status = parsed.httpStatusCode();
+            if ((status == 303 && redirected.httpMethod() != "HEAD"_s && redirected.httpMethod() != "GET"_s)
+                || ((status == 301 || status == 302) && redirected.httpMethod() == "POST"_s)) {
                 redirected.setHTTPMethod("GET"_s);
                 redirected.setHTTPBody(nullptr);
                 redirected.removeHTTPHeaderField(HTTPHeaderName::ContentType);
@@ -608,12 +610,15 @@ private:
             m_stale.reset();
             m_store.reset();
             m_cache_checked = false;
+            // servePendingRequests can run before policy approval and send the old login POST again
+            m_waitingForRedirect = true;
             loader->willSendRequest(WTF::move(redirected), parsed, [this, protectedThis](ResourceRequest&& approved) {
                 if (!m_loader || m_loader->reachedTerminalState())
                     return;
                 if (approved.isNull())
                     return fail(load_error(m_loader->url(), 3, "Redirect rejected by page policy"_s));
                 m_loader->setRequest(WTF::move(approved));
+                m_waitingForRedirect = false;
                 start();
             });
             return;
@@ -719,6 +724,7 @@ private:
     bool m_lookup { false };
     bool m_counted_lookup { false };
     bool m_replaying { false };
+    bool m_waitingForRedirect { false };
     bool m_deferred { false };
     bool m_holdsSlot { false };
     bool m_lowSlot { false };

@@ -19,9 +19,22 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *arguments):
         pass
 
+    def do_POST(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        requests.append((self.path, data))
+        self.reply(303, "text/plain", b"", {"Location": "/account", "Set-Cookie": "sid=ok; HttpOnly; Path=/"})
+
     def do_GET(self):
         requests.append((self.path, self.headers.get("Authorization")))
-        if self.path == "/open":
+        if self.path == "/login":
+            self.reply(200, "text/html", b"""<title>waiting</title><script>
+fetch('/session', {method:'POST', body:'ticket'}).then(r => r.text()).then(t => document.title = t);
+</script>""")
+        elif self.path == "/account":
+            self.reply(200, "text/plain", b"signed in" if "sid=ok" in self.headers.get("Cookie", "") else b"missing cookie")
+        elif self.path == "/challenge":
+            self.reply(302, "text/html", b"<title>challenge</title>")
+        elif self.path == "/open":
             self.reply(200, "text/html", b"<!doctype html><title>open</title><img src='/private-img'>")
         elif self.path in ("/private", "/private-img"):
             if self.headers.get("Authorization") == GOOD:
@@ -75,6 +88,11 @@ def main():
     assert questions == [] and title == "open", (questions, title, log)
     questions, title, log = run(binary, base + "/other", "alice:wonder")
     assert questions == [] and title == "other denied", (questions, title, log)
+    questions, title, log = run(binary, base + "/login", "")
+    assert not questions and title == "signed in", log
+    assert [r for r in requests if r[0] == "/session"] == [("/session", b"ticket")], requests
+    questions, title, log = run(binary, base + "/challenge", "")
+    assert title == "challenge" and requests.count(("/challenge", None)) == 1, (requests, log)
     server.shutdown()
     print("core auth: a login is asked for the page, kept for the run, asked again when refused, and not asked for pictures")
 
