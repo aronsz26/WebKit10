@@ -766,5 +766,12 @@
       "before": "525e8642051ce7020c27eb27074b6920f15352c8e0e8d3616b82fb090218f589",
       "after": "08fcf31ad21849fccc6a00836bd25347016cf0815e74793d23a4165bb43d9f65"
     }
+  ],
+  "webkit-yozora-jit-writer": [
+    {
+      "path": "Source/JavaScriptCore/jit/ExecutableAllocator.cpp",
+      "before": "5cebabd43a5622ea26f9d2c7df1a7d126abc351a8b769a5f3af697b14debbda7",
+      "after": "73b1bea3824238537b1f226f87487e88e6deb2525eb468b1c80902a7186863ac"
+    }
   ]
 }

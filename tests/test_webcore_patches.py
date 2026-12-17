@@ -19,7 +19,7 @@ def load_script(name):
 
 
 # the order the build applies them in: each group starts from the files the one before left
-CHAIN = ("webkit-ios", "webkit-yozora", "webkit-yozora-ios", "webkit-yozora-dns", "webkit-yozora-ios-proxy", "webkit-yozora-gcm", "webkit-yozora-jit", "webkit-yozora-metal")
+CHAIN = ("webkit-ios", "webkit-yozora", "webkit-yozora-ios", "webkit-yozora-dns", "webkit-yozora-ios-proxy", "webkit-yozora-gcm", "webkit-yozora-jit", "webkit-yozora-jit-writer", "webkit-yozora-metal")
 
 
 def main():
@@ -73,6 +73,11 @@ def main():
         for name in CHAIN:
             patches.apply(source, name)
             patches.apply(source, name)
+        allocator = (source / "Source/JavaScriptCore/jit/ExecutableAllocator.cpp").read_text()
+        assert "USE(EXECUTE_ONLY_JIT_WRITE_FUNCTION) && !PLATFORM(YOZORA)" in allocator
+        assert "stubSize, true, VM_PROT_NONE" in allocator
+        assert "jitSize, true, VM_PROT_READ | VM_PROT_EXECUTE" in allocator
+        assert "jitSize, true, VM_PROT_READ | VM_PROT_WRITE" in allocator
     print(f"WebCore patches: {len(CHAIN)} groups applied in order and repeated on clean pinned sources")
 
 
