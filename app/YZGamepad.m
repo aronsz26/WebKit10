@@ -57,18 +57,19 @@ static int YZReadGamepad(const yozora_core *core, yozora_gamepad *out) {
 }
 
 void YZGamepadStart(void) {
-    if ([[[UIDevice currentDevice] systemVersion] integerValue] < 8)
-        return;
+    if ([[[UIDevice currentDevice] systemVersion] integerValue] >= 8)
+        yozora_set_gamepad_reader(YZReadGamepad);
+}
+
+static void YZLoadGameController(void) {
     // keep the framework loaded for the lifetime of its Objective-C classes
     if (!dlopen("/System/Library/Frameworks/GameController.framework/GameController", RTLD_LAZY | RTLD_LOCAL)) {
         NSLog(@"yozora: GameController unavailable: %s", dlerror());
         return;
     }
     Class cls = NSClassFromString(@"GCController");
-    if ([cls respondsToSelector:@selector(controllers)] && [cls instancesRespondToSelector:@selector(extendedGamepad)]) {
+    if ([cls respondsToSelector:@selector(controllers)] && [cls instancesRespondToSelector:@selector(extendedGamepad)])
         controllerClass = cls;
-        yozora_set_gamepad_reader(YZReadGamepad);
-    }
 }
 
 void YZGamepadReset(void) {
@@ -80,7 +81,7 @@ void YZGamepadReset(void) {
 }
 
 void YZGamepadFrame(const yozora_core *core) {
-    if (!controllerClass)
+    if (!core)
         return;
     // WebCore never waits on UIKit, and pages that do not poll cost no controller reads
     pthread_mutex_lock(&padLock);
@@ -96,6 +97,11 @@ void YZGamepadFrame(const yozora_core *core) {
         YZGamepadReset();
         return;
     }
+    // keep GameController and its initializers out of the ios 9 launch path
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ YZLoadGameController(); });
+    if (!controllerClass)
+        return;
     for (id<YZController> controller in [controllerClass controllers]) {
         id<YZExtendedPad, NSObject> pad = [controller extendedGamepad];
         if (!pad)
