@@ -39,6 +39,16 @@ a cancelled answer has no cookies. `too_large` has the address and no cookies.
 
 the callback link is opened with `openURL` (`openURL:options:completionHandler:` where it exists).
 
+## SoundCloud OAuth
+
+`yozora-oauth://start?url=URL&state=STATE` opens the SoundCloud sign in page in a private tab after confirmation.
+encode the full `https://secure.soundcloud.com/web-auth` address as one query value. the request uses the code flow with S256 and
+`sc://auth` as its redirect. the outer state and the state in the page address must be the same 32 base64url characters.
+
+the tab accepts a main frame redirect to `sc://auth?` with the matching state. the answer carries the redirect as received.
+closing the tab sends `error=access_denied` and the state. this flow does not read or return the cookie header.
+the caller keeps the PKCE verifier and checks the returned state before exchanging the code.
+
 ## encrypted return
 
 callers that can use the encrypted API register `yozora-auth-v2` in

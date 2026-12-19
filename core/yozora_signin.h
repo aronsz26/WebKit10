@@ -44,6 +44,7 @@ typedef struct {
     char state[YOZORA_SIGNIN_STATE_CAP];
     unsigned char public_key[32];
     int encrypted;
+    int oauth;
 } yozora_signin_request;
 
 typedef enum {
@@ -56,6 +57,9 @@ typedef enum {
 
 /* out is zeroed first and holds a request only when the status is OK */
 yozora_signin_status yozora_signin_parse(const char *link, yozora_signin_request *out);
+
+/* only the state bound to the private tab can finish its SoundCloud handoff */
+int yozora_signin_oauth_return(const char *url, const char *state);
 
 /* 1 when the page address, or the cookie header the page would send (name=value; name=value), ends the sign in */
 int yozora_signin_finished(const yozora_signin_request *request, const char *page_url, const char *cookie_header);

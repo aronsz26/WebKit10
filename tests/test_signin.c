@@ -228,8 +228,36 @@ static void check_encrypted_request(void)
     assert(yozora_signin_parse(link, &request) == YOZORA_SIGNIN_MALFORMED);
 }
 
+static void check_oauth(void)
+{
+    yozora_signin_request request;
+    char out[512];
+    const char *state = "0123456789abcdef0123456789abcdef";
+    const char *link = "yozora-oauth://start?url=https%3A%2F%2Fsecure.soundcloud.com%2Fweb-auth%3F"
+        "redirect_uri%3Dsc%253A%252F%252Fauth%26response_type%3Dcode%26state%3D0123456789abcdef0123456789abcdef"
+        "%26code_challenge%3Dx%26code_challenge_method%3DS256&state=0123456789abcdef0123456789abcdef";
+    const char *answer = "sc://auth?state=0123456789abcdef0123456789abcdef&code=ok";
+    assert(yozora_signin_parse(link, &request) == YOZORA_SIGNIN_OK);
+    assert(request.oauth && !strcmp(request.state, state));
+    assert(!yozora_signin_oauth_return("sc://auth?state=wrong&code=a", state));
+    assert(!yozora_signin_oauth_return("sc://auth?state=x&state=x", "x"));
+    assert(!yozora_signin_oauth_return("sc://auth.evil?state=x", "x"));
+    assert(yozora_signin_result(&request, YOZORA_SIGNIN_DONE, answer, "private=secret", out, sizeof out));
+    assert(!strcmp(out, answer));
+    assert(!yozora_signin_result(&request, YOZORA_SIGNIN_DONE, answer, NULL, out, 4));
+    assert(!out[0]);
+    assert(yozora_signin_result(&request, YOZORA_SIGNIN_CANCELLED, NULL, NULL, out, sizeof out));
+    assert(yozora_signin_oauth_return(out, state) && strstr(out, "error=access_denied"));
+    snprintf(out, sizeof out, "%s&cookie=sid", link);
+    assert(yozora_signin_parse(out, &request) == YOZORA_SIGNIN_MALFORMED);
+    snprintf(out, sizeof out, "%s", link);
+    strstr(out, "secure.")[0] = 'x';
+    assert(yozora_signin_parse(out, &request) == YOZORA_SIGNIN_MALFORMED);
+}
+
 int main(void)
 {
+    check_oauth();
     check_parse();
     check_fields();
     check_limits();

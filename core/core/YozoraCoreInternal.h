@@ -123,6 +123,7 @@ struct yozora_core {
         bool external_pending { false };
         bool external_universal { false };
         std::string external_url;
+        std::string oauth_state;
         yozora_load_state state { YOZORA_LOAD_IDLE };
         bool download_navigation { false };
         std::deque<int> download_events;

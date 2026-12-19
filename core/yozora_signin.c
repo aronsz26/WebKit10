@@ -10,7 +10,7 @@
 /* schemes the callback must never use: a page can navigate to them, the system or Yozora owns them */
 static const char *const blocked_schemes[] = {
     "http", "https", "javascript", "data", "file", "blob", "about", "view-source", "ws", "wss", "ftp", "filesystem",
-    "itms-services", "yozora-auth", "yozora-auth-v2", "mailto", "tel", "sms", "facetime"
+    "itms-services", "yozora-auth", "yozora-auth-v2", "yozora-oauth", "mailto", "tel", "sms", "facetime"
 };
 
 static int lower(int c)
@@ -159,6 +159,32 @@ static int take_field(yozora_signin_request *out, seen_fields *seen, const char 
     return 1;
 }
 
+static int field_equals(const char *url, const char *key, const char *expected)
+{
+    const char *at = strchr(url, '?');
+    size_t n = strlen(key);
+    int found = 0;
+    if (!at || strchr(url, '#'))
+        return 0;
+    while (*at) {
+        ++at;
+        size_t length = strcspn(at, "&");
+        if (length > n && at[n] == '=' && !memcmp(at, key, n)) {
+            char value[YOZORA_SIGNIN_STATE_CAP];
+            if (found || !decode(at + n + 1, length - n - 1, value, sizeof value) || strcmp(value, expected))
+                return 0;
+            found = 1;
+        }
+        at += length;
+    }
+    return found;
+}
+
+int yozora_signin_oauth_return(const char *url, const char *state)
+{
+    return url && state && *state && !strncmp(url, "sc://auth?", 10) && field_equals(url, "state", state);
+}
+
 yozora_signin_status yozora_signin_parse(const char *link, yozora_signin_request *out)
 {
     const char *prefix = "yozora-auth://start";
@@ -166,7 +192,10 @@ yozora_signin_status yozora_signin_parse(const char *link, yozora_signin_request
         return YOZORA_SIGNIN_MALFORMED;
     memset(out, 0, sizeof *out);
     int encrypted = link && starts_with_ci(link, "yozora-auth-v2:");
-    if (encrypted) {
+    int oauth = link && starts_with_ci(link, "yozora-oauth:");
+    if (oauth) {
+        prefix = "yozora-oauth://start";
+    } else if (encrypted) {
         prefix = "yozora-auth-v2://start";
     } else if (!link || !starts_with_ci(link, "yozora-auth:")) {
         return YOZORA_SIGNIN_NOT_SIGNIN;
@@ -183,6 +212,7 @@ yozora_signin_status yozora_signin_parse(const char *link, yozora_signin_request
         return YOZORA_SIGNIN_MALFORMED;
     ++at;
     out->encrypted = encrypted;
+    out->oauth = oauth;
     const char *end = at + strcspn(at, "#");
     seen_fields seen = { 0 };
     while (at < end) {
@@ -207,7 +237,18 @@ yozora_signin_status yozora_signin_parse(const char *link, yozora_signin_request
         status = YOZORA_SIGNIN_MALFORMED;
     else if (!web_address(out->url) || (out->until[0] && strncmp(out->url, out->until, strlen(out->until)) == 0))
         status = YOZORA_SIGNIN_BAD_URL;
-    else if (!callback_scheme_ok(out->callback))
+    else if (oauth) {
+        if (!starts_with_ci(out->url, "https://secure.soundcloud.com/web-auth?") ||
+            !field_equals(out->url, "redirect_uri", "sc://auth") ||
+            !field_equals(out->url, "response_type", "code") ||
+            !field_equals(out->url, "code_challenge_method", "S256") ||
+            !strstr(out->url, "&code_challenge=") ||
+            strlen(out->state) != 32 || strspn(out->state, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") != 32 ||
+            !field_equals(out->url, "state", out->state) || seen.seen_cookie || seen.seen_until || seen.seen_callback)
+            status = YOZORA_SIGNIN_MALFORMED;
+        else
+            strcpy(out->callback, "sc://auth");
+    } else if (!callback_scheme_ok(out->callback))
         status = YOZORA_SIGNIN_BAD_CALLBACK;
     else if (!out->until[0] && !out->cookie[0])
         status = YOZORA_SIGNIN_NO_END;
@@ -297,6 +338,16 @@ size_t yozora_signin_result(const yozora_signin_request *request, yozora_signin_
     if (!out || !capacity)
         return 0;
     out[0] = '\0';
+    if (request && request->oauth) {
+        if (outcome == YOZORA_SIGNIN_DONE && !yozora_signin_oauth_return(page_url, request->state))
+            return 0;
+        int n = outcome == YOZORA_SIGNIN_DONE ? snprintf(out, capacity, "%s", page_url) :
+            snprintf(out, capacity, "sc://auth?error=access_denied&state=%s", request->state);
+        if (n > 0 && (size_t)n < capacity)
+            return (size_t)n;
+        out[0] = 0;
+        return 0;
+    }
     if (!request || request->encrypted || !request->callback[0])
         return 0;
     builder b = { out, capacity, 0, 0 };

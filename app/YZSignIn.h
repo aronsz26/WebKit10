@@ -15,6 +15,7 @@
 /* what to tell the person about a refused link */
 + (NSString *)reasonForStatus:(yozora_signin_status)status;
 @property(nonatomic, readonly) NSString *startURL;
+@property(nonatomic, readonly) NSString *oauthState;
 /* the scheme the answer goes to, for the question the person is asked */
 @property(nonatomic, readonly) NSString *callbackScheme;
 @property(nonatomic, readonly) NSString *host;

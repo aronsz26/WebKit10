@@ -5,6 +5,7 @@
 #include "YozoraCoreThread.h"
 #include "../yozora_log.h"
 #include "../yozora_address.h"
+#include "../yozora_signin.h"
 #include "YozoraSites.h"
 #include "YozoraStorage.h"
 #include "YozoraBytecodeCache.h"
@@ -596,6 +597,15 @@ static void core_resolve_external(yozora_core& core, PolicyAction action)
         decision(action);
 }
 
+extern "C" void yozora_core_expect_oauth(yozora_core* core, const char* state)
+{
+    if (!core || !state || strlen(state) != 32)
+        return;
+    pthread_mutex_lock(&core->lock);
+    core->shared.oauth_state = state;
+    pthread_mutex_unlock(&core->lock);
+}
+
 bool core_offer_external(yozora_core& core, const NavigationAction& action, const ResourceRequest& request, bool main_frame, CompletionHandler<void(PolicyAction)>& decision)
 {
     if (!current_options().external_links)
@@ -610,9 +620,24 @@ bool core_offer_external(yozora_core& core, const NavigationAction& action, cons
     default:
         break;
     }
+    auto text = request.url().string().utf8();
+    // a completed OAuth form can redirect after the tap has expired
+    if (main_frame && request.url().protocolIs("sc"_s)) {
+        pthread_mutex_lock(&core.lock);
+        if (!core.shared.oauth_state.empty()) {
+            if (yozora_signin_oauth_return(text.data(), core.shared.oauth_state.c_str())) {
+                core.shared.external_url = text.data();
+                core.shared.external_universal = false;
+                core.shared.external_pending = true;
+            }
+            pthread_mutex_unlock(&core.lock);
+            decision(PolicyAction::Ignore);
+            return true;
+        }
+        pthread_mutex_unlock(&core.lock);
+    }
     if (!action.processingUserGesture())
         return false;
-    auto text = request.url().string().utf8();
     std::string page;
     if (auto* frame = core.page ? core.page->localMainFrame() : nullptr) {
         if (auto* document = frame->document())

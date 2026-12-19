@@ -609,6 +609,8 @@ static UIImage *YZThumbnailFromView(UIView *view) {
         [self showError:YZTCore([NSString stringWithUTF8String:error])];
         return NO;
     }
+    if (tab == _signInTab && _signIn.oauthState)
+        yozora_core_expect_oauth(_core, _signIn.oauthState.UTF8String);
     _pageView.core = _core;
     _hasFrame = NO;
     // the translation belongs to the core: a core that came back from the cache brings its own, a new one gets a new one
@@ -995,7 +997,7 @@ static void YZOpenInOtherApp(NSURL *url, BOOL universalOnly, void (^done)(BOOL o
 
 - (BOOL)openExternalURL:(NSURL *)url {
     NSString *scheme = [[url scheme] lowercaseString];
-    if ([scheme isEqualToString:@"yozora-auth"] || [scheme isEqualToString:@"yozora-auth-v2"])
+    if ([scheme isEqualToString:@"yozora-auth"] || [scheme isEqualToString:@"yozora-auth-v2"] || [scheme isEqualToString:@"yozora-oauth"])
         return [self beginSignInFromURL:url];
     if (![scheme isEqualToString:@"http"] && ![scheme isEqualToString:@"https"])
         return NO;
@@ -1026,6 +1028,8 @@ static void YZOpenInOtherApp(NSURL *url, BOOL universalOnly, void (^done)(BOOL o
     _signInDialog = nil;
     NSString *message = [NSString stringWithFormat:YZT(@"Приложение «%@:» просит открыть %@ в приватной вкладке и вернуть ему адрес страницы и cookies, когда вход закончится."),
                                                    [request callbackScheme], [request host]];
+    if (request.oauthState)
+        message = YZT(@"Открыть SoundCloud в приватной вкладке и вернуть результат входа в приложение sc:?");
     __block YZBrowserController *me = self;
     _signInDialog = [[YZDialog dialogWithTitle:YZT(@"Вход для другого приложения") message:message cancelTitle:YZT(@"Отмена") confirmTitle:YZT(@"Открыть")
                                    destructive:NO handler:^(NSInteger index, NSArray *texts) {
@@ -1063,6 +1067,8 @@ static void YZOpenInOtherApp(NSURL *url, BOOL universalOnly, void (^done)(BOOL o
     }
     _signIn = [request retain];
     _signInTab = [self currentTab];
+    if (request.oauthState)
+        yozora_core_expect_oauth(_core, request.oauthState.UTF8String);
     [self openAddressText:[request startURL]];
 }
 
@@ -1122,7 +1128,7 @@ static void YZOpenInOtherApp(NSURL *url, BOOL universalOnly, void (^done)(BOOL o
 // every frame: the address is the cheap check, the cookies are read at most once a second away from this thread
 - (void)checkSignInAtTime:(CFTimeInterval)now {
     YZSignIn *signIn = _signIn;
-    if (signIn.finishing)
+    if (signIn.finishing || signIn.oauthState)
         return;
     NSString *address = [self currentURL];
     __block YZBrowserController *me = self;
@@ -1184,6 +1190,11 @@ static void YZOpenInOtherApp(NSURL *url, BOOL universalOnly, void (^done)(BOOL o
             yozora_core_answer_external(core, 0);
         else
             [self showBanner:YZT(@"Неподдерживаемый адрес страницы")];
+        return;
+    }
+    if (_signIn.oauthState && _signInTab == [self currentTab] &&
+        yozora_signin_oauth_return(text, _signIn.oauthState.UTF8String)) {
+        [self finishSignIn:_signIn address:url.absoluteString cookies:nil tooLarge:NO];
         return;
     }
     [self retain];

@@ -120,6 +120,8 @@ yozora_core *yozora_core_take_popup(yozora_core *core);
    when there is none. universal is 1 for an http or https address of another site: the page waits, the interface
    must answer with yozora_core_answer_external. universal is 0 for a scheme of another app, the page has
    dropped the navigation and no answer is expected */
+/* arm only the private sign in tab for its matching OAuth redirect */
+void yozora_core_expect_oauth(yozora_core *core, const char *state);
 int yozora_core_take_external(yozora_core *core, char *url, size_t capacity, int *universal);
 /* the answer for a universal link: 1 when an app opened it, so the page stays, 0 to load it in the page. an answer
    when no link waits (the page moved on, stopped or closed meanwhile) does nothing */

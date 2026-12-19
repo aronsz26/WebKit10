@@ -31,6 +31,10 @@
 
 - (NSString *)startURL { return [NSString stringWithUTF8String:_request.url]; }
 
+- (NSString *)oauthState {
+    return _request.oauth ? [NSString stringWithUTF8String:_request.state] : nil;
+}
+
 - (NSString *)callbackScheme {
     const char *colon = strchr(_request.callback, ':');
     return [[[NSString alloc] initWithBytes:_request.callback length:(NSUInteger)(colon - _request.callback) encoding:NSUTF8StringEncoding] autorelease];

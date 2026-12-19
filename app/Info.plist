@@ -110,6 +110,7 @@
             <key>CFBundleURLSchemes</key><array>
                 <string>yozora-auth</string>
                 <string>yozora-auth-v2</string>
+                <string>yozora-oauth</string>
             </array>
         </dict>
     </array>
