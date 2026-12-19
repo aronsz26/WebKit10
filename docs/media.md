@@ -6,7 +6,7 @@
 
 - formats are what the system decodes: h264 and aac in mp4, hls, mp3, m4a, wav. webm, ogg, vp9 and av1 are skipped and the page gets an `error` event
 - metadata opens the first source the system plays
-- native controls or `play()` inside a tap handler start playback, `play()` without a tap is refused like autoplay
+- native controls or `play()` inside a tap handler start playback, a visible muted video can start without a tap, sound still needs a tap
 - only http and https addresses reach the player
 
 ## on the page

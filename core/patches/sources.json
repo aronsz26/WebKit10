@@ -773,5 +773,12 @@
       "before": "5cebabd43a5622ea26f9d2c7df1a7d126abc351a8b769a5f3af697b14debbda7",
       "after": "73b1bea3824238537b1f226f87487e88e6deb2525eb468b1c80902a7186863ac"
     }
+  ],
+  "webkit-yozora-media": [
+    {
+      "path": "Source/WebCore/html/MediaElementSession.cpp",
+      "before": "212620036b5cca8868ec5365c7e8e8e7f5c0ed591ebf6bd77992fddec8aa8d48",
+      "after": "116a940657003a8beeed100369b0dad12c7bb0ab6035ff3fb6f87d6419824754"
+    }
   ]
 }

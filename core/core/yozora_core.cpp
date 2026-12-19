@@ -498,6 +498,7 @@ static yozora_core* core_create(const char* fonts, const char* roots, char* erro
     settings.setAllowsInlineMediaPlayback(true);
     settings.setInlineMediaPlaybackRequiresPlaysInlineAttribute(false);
     settings.setRequiresUserGestureForVideoPlayback(true);
+    settings.setInvisibleAutoplayNotPermitted(true);
     settings.setRequiresUserGestureForAudioPlayback(true);
     settings.setMediaDataLoadsAutomatically(false);
     core_apply_options(*core);

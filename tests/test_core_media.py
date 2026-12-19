@@ -26,6 +26,8 @@ function show() { document.title = 'p=' + v.paused + ' t=' + v.currentTime.toFix
 ['play', 'playing', 'pause', 'timeupdate', 'durationchange', 'ended'].forEach(function (name) { v.addEventListener(name, show); });
 v.addEventListener('error', function () { document.title = 'error:' + v.error.code; });
 </script></body></html>""",
+    "/muted": b"""<!doctype html><title>start</title><video id=v muted playsinline src="/news.m3u8"></video>
+<script>setTimeout(function () { v.muted = true; v.play(); }, 50);</script>""",
     "/blocked": b"""<!doctype html><title>start</title><video id=v controls src="/clip.mp4"></video>
 <script>document.getElementById('v').play().then(function () { document.title = 'played'; }, function (e) { document.title = 'blocked:' + e.name; });</script>""",
     "/types": b"""<!doctype html><title>start</title><video id=v></video><script>
@@ -106,7 +108,10 @@ def main():
     # an audio element uses its own id while the video keeps its metadata player
     commands, title = render(binary, port, "/", "tap:60,265")
     assert any(command[0] == 1 and command[2] == 0 and command[5] == origin + "/song.mp3" for command in fields(commands)), commands
-    # autoplay is refused, although preloading metadata is allowed
+    # a news player starts muted after the manifest arrives
+    commands, title = render(binary, port, "/muted", "wait:200;media:1,5,12.5;media:1,8,1;media:1,9,0")
+    assert any(command[0] == 2 and command[4] == 1 for command in fields(commands)), commands
+    # audible autoplay is refused, although preloading metadata is allowed
     commands, title = render(binary, port, "/blocked", "tap:300,400")
     assert not any(command[0] == 2 for command in fields(commands)) and title == "blocked:NotAllowedError", (commands, title)
     # only the formats the system plays are announced
