@@ -9,6 +9,7 @@
 #include "CurlRequestClient.h"
 #include "CurlResponse.h"
 #include "HTTPHeaderNames.h"
+#include "MIMETypeRegistry.h"
 #include "ResourceError.h"
 #include "ResourceRequest.h"
 #include "ResourceResponse.h"
@@ -73,7 +74,7 @@ yozora_download* find_item(unsigned id)
 }
 
 // the file name as a person sees it: no path, no control characters, no leading dots, at most 120 bytes cut at a character
-std::string clean_name(const std::string& raw)
+std::string clean_name(const std::string& raw, size_t limit = 120)
 {
     std::string name;
     for (char c : raw) {
@@ -87,8 +88,8 @@ std::string clean_name(const std::string& raw)
     name = first == std::string::npos ? std::string() : name.substr(first);
     while (!name.empty() && (name.back() == ' ' || name.back() == '.'))
         name.pop_back();
-    if (name.size() > 120) {
-        size_t cut = 120;
+    if (name.size() > limit) {
+        size_t cut = limit;
         while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xc0) == 0x80)
             --cut;
         name.resize(cut);
@@ -352,6 +353,17 @@ private:
             if (suggested.empty())
                 suggested = decode_percent(std::string(m_request.url().lastPathComponent().toString().utf8().data()));
             std::string name = clean_name(suggested);
+            // google images serves pictures at /images, quick look needs the extension
+            auto type = parsed.mimeType();
+            if (type.startsWithIgnoringASCIICase("image/"_s)) {
+                auto extension = MIMETypeRegistry::preferredExtensionForMIMEType(type);
+                auto dot = name.rfind('.');
+                if (!extension.isEmpty() && (dot == std::string::npos
+                    || !equalIgnoringASCIICase(MIMETypeRegistry::mimeTypeForExtension(String::fromUTF8(name.c_str() + dot + 1)), type))) {
+                    auto suffix = makeString('.', extension).utf8();
+                    name = clean_name(name, 120 - suffix.length()) + suffix.data();
+                }
+            }
             std::string dir;
             pthread_mutex_lock(&items_lock);
             dir = directory();

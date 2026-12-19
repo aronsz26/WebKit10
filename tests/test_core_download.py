@@ -25,6 +25,9 @@ class Handler(BaseHTTPRequestHandler):
         kind = "application/octet-stream"
         if path == "/file.bin":
             pass
+        elif path in ("/images?q=photo", "/photo.JPEG"):
+            kind = "image/jpeg"
+            body = b"\xff\xd8\xff\xd9"
         elif path == "/attach":
             kind = "text/plain; charset=utf-8"
             headers["Content-Disposition"] = "attachment; filename=\"../résumé (1).txt\"".encode("utf-8").decode("latin-1")
@@ -113,6 +116,10 @@ def main():
         assert listed[0][0] == "2" and listed[0][3].startswith("file"), listed
         listed, log = run(binary, base + "/cookie", directory)
         assert listed[0][0] == "2" and listed[0][3].startswith("secret"), (listed, log)
+        for path, name in (("/images?q=photo", "images.jpg"), ("/photo.JPEG", "photo.JPEG")):
+            listed, log = run(binary, base + "/holder", directory, "download:" + base + path + ";wait:300")
+            assert listed and listed[0][3] == name, (listed, log)
+            assert (folder / name).read_bytes() == b"\xff\xd8\xff\xd9"
         # a page is not a download
         listed, _ = run(binary, base + "/page", directory)
         assert listed == [], listed
