@@ -88,7 +88,9 @@ def main():
             assert result.returncode == 0, result.stderr
             assert "/360.png" in server.requested, "the feed stopped adding images"
             _, _, rows = read_png(output)
-            assert tuple(rows[50][80:84]) == (255, 0, 0, 255), "the appended images were not painted"
+            # the page may stand a few points higher when a scroll met the end before the feed grew, one sample can fall between two rows of images
+            samples = [tuple(rows[y][80:84]) for y in range(5, 400, 30)]
+            assert samples.count((255, 0, 0, 255)) >= len(samples) - 1, ("the appended images were not painted", samples)
             if len(sys.argv) > 2:
                 result = subprocess.run([sys.argv[2], str(ROOT / "app/fonts"), str(ROOT / "app/ca-bundle.crt"),
                                          f"http://127.0.0.1:{server.server_port}/script"],

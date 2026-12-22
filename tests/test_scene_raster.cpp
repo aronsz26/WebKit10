@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <thread>
 
 static yozora_scene* waitScene(Yozora::Raster& raster)
@@ -497,6 +498,12 @@ static void testScrollRevision()
     updated->scroll_y = 500;
     raster.submit(updated);
     result = waitScene(raster);
+    // the margin of the first scene may still be on its way, it keeps its own place and the interface moves it from there
+    while (yozora_scene_generation(result) == 1) {
+        assert(yozora_scene_scroll_y(result) == 600);
+        yozora_scene_release(result);
+        result = waitScene(raster);
+    }
     assert(yozora_scene_scroll_y(result) == 500);
     assert(yozora_scene_generation(result) == 2);
     yozora_scene_release(result);
@@ -1030,6 +1037,23 @@ static void testCoarseWhileMoving()
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     assert(crisp);
+    // a memory warning right after a jump: the scene is gone before the crisp tiles are due. the painting thread sleeps then,
+    // it used to spin with the lock in its hands
+    bool rough = false;
+    for (int y = 1500; !rough && y < 4000; y += 400) {
+        raster.scroll(y);
+        yozora_scene* passing = waitScene(raster);
+        const auto& layerTiles = yozora_scene_layers(passing)[0];
+        for (unsigned i = 0; i < layerTiles.tile_count; ++i)
+            rough = rough || layerTiles.tiles[i].scale == 1.5f;
+        yozora_scene_release(passing);
+    }
+    assert(rough);
+    raster.reset();
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    auto processor = std::clock();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    assert(std::clock() - processor < CLOCKS_PER_SEC / 100);
     // a scale of 1 has nothing cheaper to make: no coarse tile at all
     Yozora::Raster plain(24 * 1024 * 1024, 1);
     auto flat = std::make_shared<Yozora::Scene>(*source);

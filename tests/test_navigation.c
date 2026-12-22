@@ -101,6 +101,21 @@ int main(void) {
     assert(yozora_navigation_fail(navigation, token, YOZORA_IO) == YOZORA_OK);
     assert(yozora_navigation_read(navigation, &snapshot) == YOZORA_OK);
     assert(snapshot.phase == YOZORA_NAV_FAILED && snapshot.entry_count == 2);
+    /* entries a page adds itself */
+    assert(yozora_navigation_push(navigation, "https://example.test/pushed", 300) == YOZORA_OK);
+    assert(yozora_navigation_push(navigation, "https://example.test/pushed2", 301) == YOZORA_OK);
+    assert(yozora_navigation_read(navigation, &snapshot) == YOZORA_OK && snapshot.entry_count == 4 && snapshot.current_index == 3);
+    assert(yozora_navigation_step(navigation, -2) == YOZORA_OK && yozora_navigation_step(navigation, -2) == YOZORA_NOT_FOUND);
+    assert(yozora_navigation_rename(navigation, "https://example.test/renamed") == YOZORA_OK);
+    assert(!strcmp(yozora_navigation_entry(navigation, 1), "https://example.test/renamed"));
+    /* the load of an entry that such a push removed becomes a new entry */
+    assert(yozora_navigation_go(navigation, 2, &token) == YOZORA_OK);
+    assert(yozora_navigation_push(navigation, "https://example.test/pushed3", 302) == YOZORA_OK);
+    assert(yozora_navigation_commit(navigation, token, "https://example.test/pushed2", "", 303) == YOZORA_OK);
+    assert(yozora_navigation_read(navigation, &snapshot) == YOZORA_OK && snapshot.entry_count == 4 && snapshot.current_index == 3);
+    for (i = 0; i < YOZORA_NAVIGATION_ENTRIES * 2; ++i)
+        assert(yozora_navigation_push(navigation, "https://example.test/many", 400) == YOZORA_OK);
+    assert(yozora_navigation_read(navigation, &snapshot) == YOZORA_OK && snapshot.entry_count == YOZORA_NAVIGATION_ENTRIES);
     yozora_navigation_destroy(navigation);
     yozora_navigation_destroy(NULL);
     puts("navigation: stale callbacks, commit boundaries, redirects, cancellation and bounded traversal passed");
