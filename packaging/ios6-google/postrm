@@ -1,0 +1,9 @@
+#!/bin/sh
+case "$1" in
+remove|purge)
+    rm -rf /private/var/lib/webkit6-google
+    for a in /var/mobile/Applications/*/Google.app; do
+        [ -d "$a" ] && rm -rf "${a%/Google.app}/Library/WebKit6" "${a%/Google.app}/Library/Caches/WebKit6"
+    done;;
+esac
+exit 0
