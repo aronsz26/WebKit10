@@ -960,10 +960,20 @@ static void YZStartEngine(void) {
     return CACurrentMediaTime() - _lastScene < 0.2 || _view.active || _state == YOZORA_LOAD_LOADING || yozora_core_painting(_core);
 }
 
+// the core takes a long way in pieces
+- (void)scrollTo:(int)row {
+    for (int left = row - yozora_core_scroll_y(_core), moved; left; left -= moved) {
+        if (!(moved = yozora_core_scroll(_core, left)))
+            break;
+    }
+}
+
 - (void)scrollToTop {
     [_view stopFling];
+    // the way back to an old place ends here too
+    _restoreScroll = 0;
     if (_core)
-        yozora_core_scroll(_core, -yozora_core_scroll_y(_core));
+        [self scrollTo:0];
     [_view syncScrollOffset];
     [YZScroll() setContentOffset:CGPointMake(0, [self barsHidden:NO]) animated:YES];
 }
@@ -1110,11 +1120,7 @@ static void YZStartEngine(void) {
     yozora_core_scroll_range(_core, &top, &bottom);
     if (bottom < _restoreScroll && _state != YOZORA_LOAD_COMPLETE)
         return;
-    // the core takes a long way in pieces
-    for (int left = _restoreScroll - yozora_core_scroll_y(_core), moved; left; left -= moved) {
-        if (!(moved = yozora_core_scroll(_core, left)))
-            break;
-    }
+    [self scrollTo:_restoreScroll];
     _row = yozora_core_scroll_y(_core);
     _restoreScroll = 0;
     if (_shown)
