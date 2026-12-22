@@ -214,8 +214,9 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     [[NSFileManager defaultManager] removeItemAtPath:files error:NULL];
     yozora_downloads_set_directory([files fileSystemRepresentation]);
     [YZSettings applyToCore];
-    // the viewer of the picture search is one large script
-    yozora_large_scripts_set_site("www.google.com", 1);
+    // the picture viewer, the cookie question and the translator are each one large script
+    yozora_large_scripts_set_site("google.com", 1);
+    yozora_large_scripts_set_site("google.at", 1);
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:[YZGoogleLink class] selector:@selector(keyboardShown:) name:UIKeyboardWillShowNotification object:nil];
     [center addObserver:[YZGoogleLink class] selector:@selector(keyboardHidden:) name:UIKeyboardWillHideNotification object:nil];
