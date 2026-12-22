@@ -51,7 +51,10 @@ if 'loader' not in sys.argv:
     subprocess.run(['rsync', '-az', host+':'+R+'/WebKit6Safari.dylib', str(lib)], check=True)
     subprocess.run(['rsync', '-az', host+':'+R+'/WebKit6Safari.map', 'build/armv7/WebKit6Safari.map'], check=True)
     subprocess.run(['cp', str(lib), 'build/armv7/WebKit6Safari.unstripped'], check=True)
-    subprocess.run([TC+'/strip', '-x', '-S', str(lib)], check=True); subprocess.run([TC+'/ldid', '-S', str(lib)], check=True)
+    subprocess.run([TC+'/strip', '-x', '-S', str(lib)], check=True)
+    # asserts carry the build folder, nobody needs to know it. same length, so nothing moves
+    here = str(W).encode(); lib.write_bytes(lib.read_bytes().replace(here, b'/build'.ljust(len(here), b'/')))
+    subprocess.run([TC+'/ldid', '-S', str(lib)], check=True)
     for key in ('file', 'tree'):
         for e in T['ipa']['ipa-armv7'].get(key, []):
             p, to = pathlib.Path(e['from']), e['to']

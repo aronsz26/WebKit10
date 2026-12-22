@@ -33,7 +33,8 @@ If Safari crashes three times right after starting, it goes back to Apple's engi
 
 ## Compatibility
 
-- iPhone 4S on iOS 6.1.3 and iPhone 5 on iOS 6.1.4, both tested
+- iPhone 4S on iOS 6.1.3, tested with 1.0
+- iPhone 5 on iOS 6.1.4, last tested with 1.0 beta 1
 - Jailbreak with MobileSubstrate and PreferenceLoader
 - About 120 MB of free space
 - Other iOS 6 devices are untested. The iPhone 3GS is not supported, it is too slow
