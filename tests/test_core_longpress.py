@@ -30,6 +30,10 @@ PAGE = """<!doctype html><meta charset=utf-8><body style='margin:0'>
         document.title = 'editable=' + selection;
 });
 window.n = 0; document.title = 'clicks=0 sel=';</script>"""
+# the same places 700 points further down, with the page scrolled there
+DOWN = PAGE.replace("<body style='margin:0'>", "<body style='margin:0;height:2000px'><div style='position:absolute;top:700px;left:0;width:320px;height:500px'>") \
+    + """</div><select id=list multiple size=3 style="position:absolute;left:200px;top:720px;width:100px"><option>one<option>two</select>
+<script>scrollTo(0, 700)</script>"""
 
 
 CLIPBOARD = """<!doctype html><meta name=viewport content="width=device-width">
@@ -61,7 +65,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        page = {"/": PAGE, "/clipboard": CLIPBOARD}.get(self.path, "<!doctype html><title>next page</title>")
+        page = {"/": PAGE, "/down": DOWN, "/clipboard": CLIPBOARD}.get(self.path, "<!doctype html><title>next page</title>")
         body = page.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -108,6 +112,11 @@ def main():
         assert title == "editable=delta", title
         title, _ = hold(binary, base, directory, "hold:34,414;wait:400")
         assert title == "clicks=0 sel=", title
+        # a page that is scrolled down
+        for place, wanted in (("40,40", "clicks=1 sel="), ("30,212", "clicks=0 sel="), ("34,328", "input=alpha"), ("34,384", "editable=delta")):
+            title, log = hold(binary, base + "down", directory, f"wait:300;hold:{place};wait:400")
+            assert title == wanted, (place, title)
+            assert place != "30,212" or "long press sheet link " + base + "next" in log, log
         # an ordinary tap is still one click
         title, _ = hold(binary, base, directory, "tap:40,40;wait:400")
         assert title == "clicks=1 sel=", title

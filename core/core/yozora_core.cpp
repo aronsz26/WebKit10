@@ -2173,17 +2173,16 @@ static RefPtr<HTMLTextFormControlElement> text_control_at(Node* node)
 }
 
 // the point is in the page the interface shows, at the scroll position it asked for last. the two ends of a
-// selection are found as a mouse finds them, from a point of the view
+// selection are found as a mouse finds them. a hit test counts from the top of the page, not of the view
 static bool select_between(yozora_core& core, int from_x, int from_document_y, int to_x, int to_document_y)
 {
     RefPtr frame = core.page->localMainFrame();
     if (!frame || !frame->view())
         return false;
-    int scroll = frame->view()->scrollPosition().y();
     // text the page marks as not selectable is skipped, the position lookup would take the nearest text that can be
     RefPtr<HTMLTextFormControlElement> control;
     bool first = true;
-    for (auto point : { IntPoint(from_x, from_document_y - scroll), IntPoint(to_x, to_document_y - scroll) }) {
+    for (auto point : { IntPoint(from_x, from_document_y), IntPoint(to_x, to_document_y) }) {
         auto hit = frame->eventHandler().hitTestResultAtPoint(point, { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::AllowChildFrameContent });
         RefPtr node = hit.innerNode();
         CheckedPtr renderer = node ? node->renderer() : nullptr;
@@ -2196,8 +2195,8 @@ static bool select_between(yozora_core& core, int from_x, int from_document_y, i
         if (!renderer || (!field && renderer->style().usedUserSelect() == UserSelect::None))
             return false;
     }
-    auto from = frame->visiblePositionForPoint(IntPoint(from_x, from_document_y - scroll));
-    auto to = frame->visiblePositionForPoint(IntPoint(to_x, to_document_y - scroll));
+    auto from = frame->visiblePositionForPoint(IntPoint(from_x, from_document_y));
+    auto to = frame->visiblePositionForPoint(IntPoint(to_x, to_document_y));
     if (from.isNull() || to.isNull())
         return false;
     if (control && (text_control_at(from.deepEquivalent().anchorNode()) != control
@@ -2259,7 +2258,7 @@ extern "C" void yozora_core_long_press(yozora_core* core, int x, int y)
         RefPtr frame = core->page->localMainFrame();
         if (!frame || !frame->view())
             return;
-        auto hit = frame->eventHandler().hitTestResultAtPoint(IntPoint(x, document_y - frame->view()->scrollPosition().y()),
+        auto hit = frame->eventHandler().hitTestResultAtPoint(IntPoint(x, document_y),
             { HitTestRequest::Type::ReadOnly, HitTestRequest::Type::AllowChildFrameContent });
         auto found = std::make_unique<yozora_hit>();
         std::memset(found.get(), 0, sizeof(*found));
@@ -2539,7 +2538,7 @@ static void click_at(yozora_core& core, int x, int document_y)
         return;
     IntPoint point(x, document_y - frame->view()->scrollPosition().y());
     // a list with several choices is operated by the sheet of the interface, a tap on it would only replace the choice with one item
-    if (yozora_tap_multiple_select(core, *frame, point)) {
+    if (yozora_tap_multiple_select(core, *frame, IntPoint(x, document_y))) {
         core.rendering = true;
         return;
     }
