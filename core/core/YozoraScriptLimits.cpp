@@ -87,6 +87,15 @@ bool isAppPath(StringView path)
     return false;
 }
 
+// a story in google news is a page of its own that only leads on by script. the front page is too much with the same scripts
+bool isNewsLink(const URL& page)
+{
+    if (page.host() != "news.google.com"_s)
+        return false;
+    auto path = page.path();
+    return path.startsWith("/read/"_s) || path.startsWith("/articles/"_s) || path.startsWith("/rss/articles/"_s);
+}
+
 bool allowed(const URL& page)
 {
     auto host = page.host().utf8();
@@ -96,7 +105,7 @@ bool allowed(const URL& page)
     auto grant = YozoraSites::getForHost(YOZORA_SITE_LARGE_SCRIPTS, name);
     if (grant != YOZORA_GRANT_NONE)
         return grant == YOZORA_GRANT_ALLOW;
-    return isAppHost(page.host()) || isAppPath(page.path());
+    return isAppHost(page.host()) || isAppPath(page.path()) || isNewsLink(page);
 }
 
 // a page may move on without loading anew, its address then says more than where it began

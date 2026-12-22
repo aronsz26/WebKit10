@@ -215,8 +215,10 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     yozora_downloads_set_directory([files fileSystemRepresentation]);
     [YZSettings applyToCore];
     // the picture viewer, the cookie question and the translator are each one large script
-    yozora_large_scripts_set_site("google.com", 1);
-    yozora_large_scripts_set_site("google.at", 1);
+    // not all of google.com: news takes a minute and then all the memory
+    static const char *const large[] = { "www.google.com", "www.google.at", "consent.google.com", "consent.google.at", "translate.google.com", "translate.google.at" };
+    for (size_t i = 0; i < sizeof large / sizeof large[0]; ++i)
+        yozora_large_scripts_set_site(large[i], 1);
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:[YZGoogleLink class] selector:@selector(keyboardShown:) name:UIKeyboardWillShowNotification object:nil];
     [center addObserver:[YZGoogleLink class] selector:@selector(keyboardHidden:) name:UIKeyboardWillHideNotification object:nil];
