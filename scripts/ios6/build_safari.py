@@ -60,6 +60,8 @@ if 'loader' not in sys.argv:
             if to.startswith(('LaunchImage', 'Fox', 'fox', 'senko', 'yozora', 'yz-logo', 'yz-wordmark', 'zh-Hans')): continue
             (shutil.copytree if p.is_dir() else shutil.copy)(p, res/to) if '/' not in to else ((res/to).parent.mkdir(parents=True, exist_ok=True), shutil.copy(p, res/to) if p.is_file() else shutil.copytree(p, res/to, dirs_exist_ok=True))
     shutil.copy('LICENSE', res/'LICENSE')
+    # apple's emoji may not be passed on, NotoColorEmoji.ttf takes their place
+    for n in ('fonts/AppleColorEmoji.ttf', 'NOTICE-Emoji.txt'): (res/n).unlink(missing_ok=True)
 # the small loader for substrate
 sub = out/'DynamicLibraries'; sub.mkdir(exist_ok=True); small = sub/'WebKit6Safari.dylib'
 o = objdir/'loader.o'
