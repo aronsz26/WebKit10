@@ -134,10 +134,10 @@ static void ordering(void)
     CHECK(yozora_hls_add_video(hls, 3000, 3000, 1, nal, sizeof nal) == YOZORA_HLS_OK);
     CHECK(yozora_hls_origin(hls) == 3000);
     CHECK(yozora_hls_add_audio(hls, 3500, frame, sizeof frame) == YOZORA_HLS_OK);
-    /* decode order cannot go back, a presentation time cannot be before its decode time, audio time cannot go back */
-    CHECK(yozora_hls_add_video(hls, 2000, 2000, 0, nal, sizeof nal) == YOZORA_HLS_BAD_SAMPLE);
+    /* what goes back in time is skipped, a presentation time cannot be before its decode time */
+    CHECK(yozora_hls_add_video(hls, 2000, 2000, 0, nal, sizeof nal) == YOZORA_HLS_OK);
     CHECK(yozora_hls_add_video(hls, 4000, 3900, 0, nal, sizeof nal) == YOZORA_HLS_BAD_SAMPLE);
-    CHECK(yozora_hls_add_audio(hls, 3000, frame, sizeof frame) == YOZORA_HLS_BAD_SAMPLE);
+    CHECK(yozora_hls_add_audio(hls, 3000, frame, sizeof frame) == YOZORA_HLS_OK);
     /* an audio sample before the start of the epoch is ignored without an error */
     CHECK(yozora_hls_add_audio(hls, 3500, frame, sizeof frame) == YOZORA_HLS_OK);
     yozora_hls_release(hls);
@@ -157,7 +157,7 @@ static void configuring(void)
     CHECK(yozora_hls_create(0, 0, &hls) == YOZORA_HLS_BAD_ARGUMENT);
     CHECK(yozora_hls_create(1, 1, NULL) == YOZORA_HLS_BAD_ARGUMENT);
     CHECK(yozora_hls_create(1, 0, &hls) == YOZORA_HLS_OK);
-    /* no segment before the config of the video, a config for a track that is not wanted, a config twice, a broken config */
+    /* no segment before the config of the video, a config for a track that is not wanted, a broken config, the same config twice is fine */
     CHECK(yozora_hls_add_audio(hls, 0, frame, sizeof frame) == YOZORA_HLS_BAD_CONFIG);
     CHECK(yozora_hls_set_audio(hls, asc, sizeof asc) == YOZORA_HLS_BAD_CONFIG);
     CHECK(yozora_hls_set_video(hls, avcc, 3) == YOZORA_HLS_BAD_CONFIG);
@@ -165,7 +165,7 @@ static void configuring(void)
     CHECK(yozora_hls_add_video(hls, 3600, 3600, 1, nal, sizeof nal) == YOZORA_HLS_OK);
     CHECK(yozora_hls_segment_count(hls) == 0);
     CHECK(yozora_hls_set_video(hls, avcc, sizeof avcc) == YOZORA_HLS_OK);
-    CHECK(yozora_hls_set_video(hls, avcc, sizeof avcc) == YOZORA_HLS_BAD_CONFIG);
+    CHECK(yozora_hls_set_video(hls, avcc, sizeof avcc) == YOZORA_HLS_OK);
     CHECK(yozora_hls_add_video(hls, 3601, 3601, 1, nal, sizeof nal) == YOZORA_HLS_OK);
     /* a key frame every 3600 units is closer than the minimum segment: nothing is cut yet */
     CHECK(yozora_hls_segment_count(hls) == 0);
@@ -238,8 +238,79 @@ static void references(void)
     yozora_hls_retain(NULL);
 }
 
+/* one gop of 25 frames from t, the pictures carry the mark */
+static void gop(yozora_hls *hls, int64_t t, int from, int to, uint8_t mark)
+{
+    uint8_t picture[] = { 0, 0, 0, 4, 0x65, mark, 2, 3 };
+    for (int i = from; i < to; ++i)
+        CHECK(yozora_hls_add_video(hls, t + i * 3600, t + i * 3600, i == 0, picture, sizeof picture) == YOZORA_HLS_OK);
+}
+
+static int count_mark(yozora_hls *hls, const char *name, uint8_t mark)
+{
+    uint64_t total;
+    yozora_hls_read_status status;
+    const uint8_t *data = (const uint8_t *)read_all(hls, name, &total, &status);
+    const uint8_t picture[] = { 0, 0, 0, 1, 0x65, mark, 2, 3 };
+    int count = 0;
+    for (size_t i = 0; status == YOZORA_HLS_READ_OK && i + sizeof picture <= total; ++i)
+        count += !memcmp(data + i, picture, sizeof picture);
+    return count;
+}
+
+/* a track that is filled again does not lose the stream */
+static void resending(void)
+{
+    yozora_hls *hls = make(1, 0);
+    gop(hls, 0, 0, 25, 1);
+    gop(hls, SECOND, 0, 25, 1);
+    gop(hls, 2 * SECOND, 0, 10, 1);
+    CHECK(yozora_hls_segment_count(hls) == 2);
+    /* the same samples again, then the rest of the gop */
+    yozora_hls_resync(hls);
+    gop(hls, SECOND, 0, 25, 1);
+    gop(hls, 2 * SECOND, 0, 25, 1);
+    gop(hls, 3 * SECOND, 0, 1, 1);
+    CHECK(yozora_hls_segment_count(hls) == 3);
+    CHECK(count_mark(hls, "seg1.ts", 1) == 25);
+    CHECK(count_mark(hls, "seg2.ts", 1) == 25);
+    CHECK(yozora_hls_holds(hls, SECOND) && yozora_hls_holds(hls, 3 * SECOND - 1) && !yozora_hls_holds(hls, 3 * SECOND) && !yozora_hls_holds(hls, -1));
+
+    /* other pictures: the cut segment stays, the open part is replaced and gets its own parameters */
+    static const uint8_t other[] = { 1, 0x4d, 0, 0x1e, 0xff, 0xe1, 0, 4, 0x67, 0x4d, 0, 0x1e, 1, 0, 2, 0x68, 0xea };
+    gop(hls, 3 * SECOND, 1, 25, 1);
+    CHECK(yozora_hls_set_video(hls, other, sizeof other) == YOZORA_HLS_OK);
+    yozora_hls_resync(hls);
+    gop(hls, 2 * SECOND, 0, 25, 9);
+    gop(hls, 3 * SECOND, 0, 25, 9);
+    gop(hls, 4 * SECOND, 0, 25, 9);
+    CHECK(yozora_hls_end(hls) == YOZORA_HLS_OK);
+    CHECK(yozora_hls_segment_count(hls) == 5);
+    CHECK(count_mark(hls, "seg2.ts", 1) == 25 && count_mark(hls, "seg2.ts", 9) == 0);
+    CHECK(count_mark(hls, "seg3.ts", 1) == 0 && count_mark(hls, "seg3.ts", 9) == 25);
+    CHECK(count_mark(hls, "seg4.ts", 9) == 25);
+    uint64_t total;
+    yozora_hls_read_status status;
+    char *text = read_all(hls, "index.m3u8", &total, &status);
+    char *tag = strstr(text, "#EXT-X-DISCONTINUITY\n#EXTINF:1.000,\nseg3.ts\n");
+    CHECK(tag && !strstr(tag + 1, "#EXT-X-DISCONTINUITY"));
+    CHECK(strstr(text, "#EXT-X-DISCONTINUITY") == tag);
+    yozora_hls_release(hls);
+
+    /* an overlap inside a cut segment without a word before: on at the next key frame, no error */
+    hls = make(1, 0);
+    gop(hls, 0, 0, 25, 1);
+    gop(hls, SECOND, 0, 25, 1);
+    gop(hls, SECOND / 2, 0, 25, 7);
+    gop(hls, 2 * SECOND, 0, 25, 7);
+    CHECK(yozora_hls_end(hls) == YOZORA_HLS_OK);
+    CHECK(count_mark(hls, "seg1.ts", 1) == 25 && count_mark(hls, "seg1.ts", 7) == 0 && count_mark(hls, "seg2.ts", 7) == 25);
+    yozora_hls_release(hls);
+}
+
 int main(void)
 {
+    resending();
     segmenting();
     ordering();
     configuring();

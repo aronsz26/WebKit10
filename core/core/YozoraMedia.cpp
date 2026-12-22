@@ -629,6 +629,8 @@ private:
                 return;
             }
             const auto seekTime = *result;
+            if (protectedThis->m_session)
+                protectedThis->m_session->seek(seekTime.toTimeScale(90000).timeValue());
             protect(protectedThis->m_mediaSource)->reenqueueMediaForTime(seekTime)->whenSettled(RunLoop::currentSingleton(), [weakThis, seekTime](auto&& result) {
                 RefPtr protectedThis = weakThis.get();
                 if (!protectedThis || !result)
@@ -817,7 +819,7 @@ MediaPlayer::SupportsType evaluate_support(const MediaEngineSupportParameters& p
             return MediaPlayer::SupportsType::MayBeSupported;
         for (auto& codec : codecs) {
             String lower = codec.convertToASCIILowercase();
-            if (!(lower.startsWith("avc1"_s) || lower.startsWith("avc3"_s) || lower.startsWith("mp4a.40."_s) || lower == "mp4a.67"_s))
+            if (!(lower.startsWith("avc1"_s) || lower.startsWith("avc3"_s) || lower == "mp4a.40.2"_s || lower == "mp4a.40.02"_s || lower == "mp4a.67"_s))
                 return MediaPlayer::SupportsType::IsNotSupported;
         }
         return MediaPlayer::SupportsType::IsSupported;

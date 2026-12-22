@@ -4,7 +4,7 @@ mkdir -p $D/data
 chown mobile:mobile $D/data
 chmod 700 $D/data
 # hands videos to the system player
-launchctl load /Library/LaunchDaemons/com.aronsz26.webkit6.relay.plist 2>/dev/null
+launchctl list | grep -q com.aronsz26.webkit6.relay || launchctl load /Library/LaunchDaemons/com.aronsz26.webkit6.relay.plist 2>/dev/null
 # from builds before the package
 rm -f $D/fonts/AppleColorEmoji.ttf $D/NOTICE-Emoji.txt
 launchctl list | grep -q com.aronsz26.webkit6.relay || echo "Restart the iPhone once, videos need it."

@@ -473,6 +473,9 @@ static yozora_core* core_create(const char* fonts, const char* roots, char* erro
     settings.setLocalStorageEnabled(true);
     settings.setSessionStorageEnabled(true);
     settings.setNeedsSiteSpecificQuirks(true);
+    // the default is 304 MB for a video, the page stops loading ahead at this
+    if (small_phone())
+        settings.setMaximumSourceBufferSize(24 * 1024 * 1024);
     settings.setTextAreasAreResizable(false);
     // scripts of current sites probe these objects before anything else
     settings.setBeaconAPIEnabled(true);

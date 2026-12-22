@@ -21,7 +21,7 @@ typedef enum {
     YOZORA_HLS_BAD_ARGUMENT,
     /* an avcC box or an AudioSpecificConfig that the muxer refuses, or a track that was not asked for */
     YOZORA_HLS_BAD_CONFIG,
-    /* a time that goes back in decode order, or a presentation time before its decode time */
+    /* a presentation time before its decode time, or bytes that are no NAL units */
     YOZORA_HLS_BAD_SAMPLE,
     YOZORA_HLS_NO_MEMORY,
     /* the samples waiting for a segment, or the segments, past the limits */
@@ -44,10 +44,16 @@ yozora_hls_status yozora_hls_create(int want_video, int want_audio, yozora_hls *
 void yozora_hls_retain(yozora_hls *hls);
 void yozora_hls_release(yozora_hls *hls);
 
+/* may be called again when the page switches the quality, the samples after it use the new parameters */
 yozora_hls_status yozora_hls_set_video(yozora_hls *hls, const uint8_t *avcc, size_t size);
 yozora_hls_status yozora_hls_set_audio(yozora_hls *hls, const uint8_t *asc, size_t size);
 yozora_hls_status yozora_hls_add_video(yozora_hls *hls, int64_t dts, int64_t pts, int sync, const uint8_t *data, size_t size);
 yozora_hls_status yozora_hls_add_audio(yozora_hls *hls, int64_t pts, const uint8_t *data, size_t size);
+/* the video comes again from an earlier key frame (WebCore refills a track after an overlap or a removal): what is
+   held is skipped, other pictures replace the part that no segment has yet. audio does this by itself */
+void yozora_hls_resync(yozora_hls *hls);
+/* whether a segment still in memory has this media time */
+int yozora_hls_holds(yozora_hls *hls, int64_t time);
 /* no more samples: what is left is cut into a last segment and the playlist gets its end */
 yozora_hls_status yozora_hls_end(yozora_hls *hls);
 

@@ -16,6 +16,8 @@
 typedef struct {
     int64_t dts, pts;
     int sync;
+    /* index of the avcC that decodes it */
+    unsigned config;
     uint32_t size;
     uint8_t *data;
 } queued;
@@ -30,15 +32,30 @@ typedef struct {
     size_t size;
     /* from the start of the playlist */
     int64_t start, end;
+    /* other parameter sets than the segment before */
+    int discontinuity;
 } segment;
+
+typedef struct {
+    uint8_t data[CONFIG_CAPACITY];
+    size_t size;
+} video_config;
+
+/* a key frame that went in, to tell a sample sent again from one that replaces it */
+typedef struct {
+    int64_t dts;
+    unsigned config;
+    uint32_t size, hash;
+} key_frame;
 
 struct yozora_hls {
     pthread_mutex_t lock;
     unsigned references;
     int want_video, want_audio;
     int have_video, have_audio;
-    uint8_t avcc[CONFIG_CAPACITY];
-    size_t avcc_size;
+    /* every quality the page switched to has its own avcC, config is the one of the samples coming in */
+    video_config *configs;
+    unsigned config_count, config, mux_config;
     uint8_t asc[CONFIG_CAPACITY];
     size_t asc_size;
     yozora_ts_mux mux;
@@ -49,6 +66,10 @@ struct yozora_hls {
     int64_t origin;
     int has_last_video, has_last_audio;
     int64_t last_video_dts, last_audio_pts;
+    /* the video comes again from an earlier key frame: resync, and whether the last one was what is held already */
+    int resync, resync_same;
+    key_frame *keys;
+    size_t key_count, key_capacity;
     segment *segments;
     size_t segment_count, segment_capacity;
     size_t segment_bytes;
@@ -61,7 +82,7 @@ struct yozora_hls {
 
 static queued *queue_at(queue *q, size_t i) { return &q->items[q->head + i]; }
 
-static int queue_push(queue *q, int64_t dts, int64_t pts, int sync, const uint8_t *data, size_t size)
+static int queue_push(queue *q, int64_t dts, int64_t pts, int sync, unsigned config, const uint8_t *data, size_t size)
 {
     if (q->head + q->count == q->capacity) {
         if (q->head) {
@@ -85,6 +106,7 @@ static int queue_push(queue *q, int64_t dts, int64_t pts, int sync, const uint8_
     item->dts = dts;
     item->pts = pts;
     item->sync = sync;
+    item->config = config;
     item->size = (uint32_t)size;
     ++q->count;
     return 1;
@@ -100,6 +122,21 @@ static size_t queue_drop(queue *q, size_t n)
     }
     q->head += n;
     q->count -= n;
+    if (!q->count)
+        q->head = 0;
+    return bytes;
+}
+
+/* drops what starts at dts or later, returning the bytes */
+static size_t queue_cut(queue *q, int64_t dts)
+{
+    size_t bytes = 0;
+    while (q->count && queue_at(q, q->count - 1)->dts >= dts) {
+        queued *item = queue_at(q, q->count - 1);
+        bytes += item->size;
+        free(item->data);
+        --q->count;
+    }
     if (!q->count)
         q->head = 0;
     return bytes;
@@ -154,6 +191,8 @@ void yozora_hls_release(yozora_hls *hls)
     for (size_t i = 0; i < hls->segment_count; ++i)
         free(hls->segments[i].data);
     free(hls->segments);
+    free(hls->configs);
+    free(hls->keys);
     free(hls->build);
     pthread_mutex_destroy(&hls->lock);
     free(hls);
@@ -190,11 +229,28 @@ yozora_hls_status yozora_hls_set_video(yozora_hls *hls, const uint8_t *avcc, siz
     pthread_mutex_lock(&hls->lock);
     yozora_hls_status status = YOZORA_HLS_OK;
     yozora_ts_mux probe;
-    if (!hls->want_video || hls->have_video || yozora_ts_init(&probe, avcc, size, NULL, 0, sink, hls) != YOZORA_TS_OK)
+    unsigned index = 0;
+    while (index < hls->config_count && (hls->configs[index].size != size || memcmp(hls->configs[index].data, avcc, size)))
+        ++index;
+    if (!hls->want_video)
         status = YOZORA_HLS_BAD_CONFIG;
-    else {
-        memcpy(hls->avcc, avcc, size);
-        hls->avcc_size = size;
+    else if (index == hls->config_count) {
+        if (yozora_ts_init(&probe, avcc, size, NULL, 0, sink, hls) != YOZORA_TS_OK)
+            status = YOZORA_HLS_BAD_CONFIG;
+        else {
+            video_config *grown = realloc(hls->configs, (index + 1) * sizeof *grown);
+            if (!grown)
+                status = YOZORA_HLS_NO_MEMORY;
+            else {
+                hls->configs = grown;
+                memcpy(grown[index].data, avcc, size);
+                grown[index].size = size;
+                ++hls->config_count;
+            }
+        }
+    }
+    if (status == YOZORA_HLS_OK) {
+        hls->config = index;
         hls->have_video = 1;
     }
     pthread_mutex_unlock(&hls->lock);
@@ -246,6 +302,7 @@ static yozora_hls_status segment_push(yozora_hls *hls, int64_t start, int64_t en
     s->size = hls->build_size;
     s->start = start;
     s->end = end;
+    s->discontinuity = 0;
     hls->segment_bytes += s->size;
     hls->build = NULL;
     hls->build_size = hls->build_capacity = 0;
@@ -255,11 +312,22 @@ static yozora_hls_status segment_push(yozora_hls *hls, int64_t start, int64_t en
 /* writes the first video_count video samples and the audio samples before audio_end as one segment, in time order */
 static yozora_hls_status cut(yozora_hls *hls, size_t video_count, int64_t audio_end, int64_t end_media)
 {
-    if (!hls->mux_ready) {
-        const uint8_t *avcc = hls->want_video ? hls->avcc : NULL;
+    unsigned config = hls->want_video ? queue_at(&hls->video, 0)->config : 0;
+    int switched = hls->mux_ready && config != hls->mux_config;
+    if (!hls->mux_ready || switched) {
+        const video_config *video = hls->want_video ? &hls->configs[config] : NULL;
         const uint8_t *asc = hls->want_audio ? hls->asc : NULL;
-        if (yozora_ts_init(&hls->mux, avcc, avcc ? hls->avcc_size : 0, asc, asc ? hls->asc_size : 0, sink, hls) != YOZORA_TS_OK)
+        yozora_ts_mux next;
+        if (yozora_ts_init(&next, video ? video->data : NULL, video ? video->size : 0, asc, asc ? hls->asc_size : 0, sink, hls) != YOZORA_TS_OK)
             return YOZORA_HLS_BAD_CONFIG;
+        if (switched) {
+            next.cc_pat = hls->mux.cc_pat;
+            next.cc_pmt = hls->mux.cc_pmt;
+            next.cc_video = hls->mux.cc_video;
+            next.cc_audio = hls->mux.cc_audio;
+        }
+        hls->mux = next;
+        hls->mux_config = config;
         hls->mux_ready = 1;
     }
     size_t audio_count = 0;
@@ -287,6 +355,7 @@ static yozora_hls_status cut(yozora_hls *hls, size_t video_count, int64_t audio_
     yozora_hls_status pushed = segment_push(hls, start_media - hls->origin, end_media - hls->origin);
     if (pushed != YOZORA_HLS_OK)
         return pushed;
+    hls->segments[hls->segment_count - 1].discontinuity = switched;
     hls->pending_bytes -= queue_drop(&hls->video, video_count);
     hls->pending_bytes -= queue_drop(&hls->audio, audio_count);
     return YOZORA_HLS_OK;
@@ -304,7 +373,8 @@ static yozora_hls_status try_cut(yozora_hls *hls)
             size_t end_index = 0;
             for (size_t i = 1; i < hls->video.count; ++i) {
                 queued *v = queue_at(&hls->video, i);
-                if (v->sync && v->dts - queue_at(&hls->video, 0)->dts >= YOZORA_HLS_MIN_SEGMENT) {
+                /* one segment has one set of parameters */
+                if (v->sync && (v->dts - queue_at(&hls->video, 0)->dts >= YOZORA_HLS_MIN_SEGMENT || v->config != queue_at(&hls->video, 0)->config)) {
                     end_index = i;
                     break;
                 }
@@ -352,20 +422,105 @@ static yozora_hls_status try_cut(yozora_hls *hls)
     return YOZORA_HLS_OK;
 }
 
+static uint32_t hash_of(const uint8_t *data, size_t size)
+{
+    /* the ends are enough to tell two encodings apart */
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < size; ++i) {
+        if (i == 64 && size > 128)
+            i = size - 64;
+        hash = (hash ^ data[i]) * 16777619u;
+    }
+    return hash;
+}
+
+static int remember_key(yozora_hls *hls, int64_t dts, const uint8_t *data, size_t size)
+{
+    while (hls->key_count && hls->keys[hls->key_count - 1].dts >= dts)
+        --hls->key_count;
+    if (hls->key_count == hls->key_capacity) {
+        size_t capacity = hls->key_capacity ? hls->key_capacity * 2 : 64;
+        key_frame *grown = realloc(hls->keys, capacity * sizeof *grown);
+        if (!grown)
+            return 0;
+        hls->keys = grown;
+        hls->key_capacity = capacity;
+    }
+    hls->keys[hls->key_count++] = (key_frame) { dts, hls->config, (uint32_t)size, hash_of(data, size) };
+    return 1;
+}
+
+static int knows_key(const yozora_hls *hls, int64_t dts, const uint8_t *data, size_t size)
+{
+    for (size_t i = hls->key_count; i-- > 0 && hls->keys[i].dts >= dts;) {
+        const key_frame *k = &hls->keys[i];
+        if (k->dts == dts)
+            return k->config == hls->config && k->size == size && k->hash == hash_of(data, size);
+    }
+    return 0;
+}
+
+/* video that comes again: 1 when the sample goes in, 0 when it is held already or cannot be decoded here */
+static int resync_takes(yozora_hls *hls, int64_t dts, int sync, const uint8_t *data, size_t size)
+{
+    if (!hls->has_last_video) {
+        hls->resync = 0;
+        return 1;
+    }
+    if (!sync) {
+        if (dts <= hls->last_video_dts || !hls->resync_same)
+            return 0;
+        hls->resync = 0;
+        return 1;
+    }
+    if (dts <= hls->last_video_dts) {
+        if (knows_key(hls, dts, data, size)) {
+            hls->resync_same = 1;
+            return 0;
+        }
+        /* other pictures from here: they replace what no segment has yet, a cut segment stays as it is */
+        int64_t cut_end = hls->segment_count ? hls->origin + hls->segments[hls->segment_count - 1].end : hls->origin;
+        if (dts < cut_end) {
+            hls->resync_same = 0;
+            return 0;
+        }
+        hls->pending_bytes -= queue_cut(&hls->video, dts);
+    }
+    hls->resync = 0;
+    return 1;
+}
+
+void yozora_hls_resync(yozora_hls *hls)
+{
+    if (!hls)
+        return;
+    pthread_mutex_lock(&hls->lock);
+    hls->resync = 1;
+    hls->resync_same = 0;
+    pthread_mutex_unlock(&hls->lock);
+}
+
 yozora_hls_status yozora_hls_add_video(yozora_hls *hls, int64_t dts, int64_t pts, int sync, const uint8_t *data, size_t size)
 {
     if (!hls || (!data && size) || size > YOZORA_TS_MAX_VIDEO_SAMPLE)
         return YOZORA_HLS_BAD_ARGUMENT;
     pthread_mutex_lock(&hls->lock);
     yozora_hls_status status = YOZORA_HLS_OK;
+    /* an overlap nobody announced */
+    if (!hls->resync && hls->has_last_video && dts < hls->last_video_dts) {
+        hls->resync = 1;
+        hls->resync_same = 0;
+    }
     if (hls->ended)
         status = YOZORA_HLS_ENDED;
     else if (!hls->want_video)
         status = YOZORA_HLS_BAD_CONFIG;
-    else if (pts < dts || (hls->has_last_video && dts < hls->last_video_dts))
+    else if (pts < dts)
         status = YOZORA_HLS_BAD_SAMPLE;
     else if (!hls->origin_set && !sync) {
         /* the epoch begins at a key frame: what comes before the first one cannot be shown */
+    } else if (hls->resync && !resync_takes(hls, dts, sync, data, size)) {
+        /* held already */
     } else if (hls->pending_bytes + size > YOZORA_HLS_MAX_PENDING_BYTES)
         status = YOZORA_HLS_TOO_LARGE;
     else {
@@ -378,7 +533,7 @@ yozora_hls_status yozora_hls_add_video(yozora_hls *hls, int64_t dts, int64_t pts
                 ++early;
             hls->pending_bytes -= queue_drop(&hls->audio, early);
         }
-        if (!queue_push(&hls->video, dts, pts, sync, data, size))
+        if ((sync && !remember_key(hls, dts, data, size)) || !queue_push(&hls->video, dts, pts, sync, hls->config, data, size))
             status = YOZORA_HLS_NO_MEMORY;
         else {
             hls->pending_bytes += size;
@@ -401,9 +556,9 @@ yozora_hls_status yozora_hls_add_audio(yozora_hls *hls, int64_t pts, const uint8
         status = YOZORA_HLS_ENDED;
     else if (!hls->want_audio)
         status = YOZORA_HLS_BAD_CONFIG;
-    else if (hls->has_last_audio && pts < hls->last_audio_pts)
-        status = YOZORA_HLS_BAD_SAMPLE;
-    else if (hls->origin_set && pts < hls->origin) {
+    else if (hls->has_last_audio && pts <= hls->last_audio_pts) {
+        /* sent again */
+    } else if (hls->origin_set && pts < hls->origin) {
         /* before the start of the epoch */
     } else if (hls->pending_bytes + size > YOZORA_HLS_MAX_PENDING_BYTES)
         status = YOZORA_HLS_TOO_LARGE;
@@ -412,7 +567,7 @@ yozora_hls_status yozora_hls_add_audio(yozora_hls *hls, int64_t pts, const uint8
             hls->origin_set = 1;
             hls->origin = pts;
         }
-        if (!queue_push(&hls->audio, pts, pts, 1, data, size))
+        if (!queue_push(&hls->audio, pts, pts, 1, 0, data, size))
             status = YOZORA_HLS_NO_MEMORY;
         else {
             hls->pending_bytes += size;
@@ -447,6 +602,22 @@ int64_t yozora_hls_origin(yozora_hls *hls)
     int64_t origin = hls->origin_set ? hls->origin : 0;
     pthread_mutex_unlock(&hls->lock);
     return origin;
+}
+
+int yozora_hls_holds(yozora_hls *hls, int64_t time)
+{
+    if (!hls)
+        return 0;
+    int held = 0;
+    pthread_mutex_lock(&hls->lock);
+    for (size_t i = hls->segment_count; i-- > 0 && !held;) {
+        const segment *s = &hls->segments[i];
+        if (hls->origin + s->end <= time)
+            break;
+        held = s->data && hls->origin + s->start <= time;
+    }
+    pthread_mutex_unlock(&hls->lock);
+    return held;
 }
 
 int64_t yozora_hls_duration(yozora_hls *hls)
@@ -511,7 +682,7 @@ size_t yozora_hls_memory(yozora_hls *hls)
 /* the playlist: integer arithmetic only, so no locale puts a comma in a duration */
 static char *playlist(const yozora_hls *hls, size_t *size)
 {
-    size_t capacity = 256 + hls->segment_count * 48;
+    size_t capacity = 256 + hls->segment_count * 72;
     char *text = malloc(capacity);
     if (!text)
         return NULL;
@@ -531,7 +702,7 @@ static char *playlist(const yozora_hls *hls, size_t *size)
         int64_t ms = d * 1000 / 90000;
         if (ms < 1)
             ms = 1;
-        n += (size_t)snprintf(text + n, capacity - n, "#EXTINF:%lld.%03lld,\nseg%zu.ts\n", (long long)(ms / 1000), (long long)(ms % 1000), i);
+        n += (size_t)snprintf(text + n, capacity - n, "%s#EXTINF:%lld.%03lld,\nseg%zu.ts\n", hls->segments[i].discontinuity ? "#EXT-X-DISCONTINUITY\n" : "", (long long)(ms / 1000), (long long)(ms % 1000), i);
     }
     if (hls->ended)
         n += (size_t)snprintf(text + n, capacity - n, "#EXT-X-ENDLIST\n");

@@ -7,6 +7,7 @@
 #include "MediaPlayerPrivate.h"
 #include "MediaSourcePrivate.h"
 #include "yozora_hls.h"
+#include <optional>
 #include <wtf/Function.h>
 #include <wtf/Lock.h>
 #include <wtf/ThreadSafeRefCounted.h>
@@ -24,6 +25,12 @@ class MediaSourcePrivateClient;
 // new stream and goes to the place in it
 namespace Yozora {
 
+// the avcC of an init segment, held by every sample that came after it
+struct MseVideoConfig final : ThreadSafeRefCounted<MseVideoConfig> {
+    explicit MseVideoConfig(Vector<uint8_t>&& data) : avcc(WTF::move(data)) { }
+    const Vector<uint8_t> avcc;
+};
+
 // shared by the source buffers (their thread) and the player (the page thread), every call is safe from any thread
 class MseSession final : public ThreadSafeRefCounted<MseSession> {
 public:
@@ -34,14 +41,19 @@ public:
     // to the page thread themselves
     void setCallbacks(Function<void(unsigned epoch)>&& epochStarted, Function<void(String&&)>&& failed);
     void wantTracks(bool video, bool audio);
-    void setVideo(Vector<uint8_t>&& avcc, unsigned width, unsigned height);
+    void setVideo(Ref<MseVideoConfig>&&, unsigned width, unsigned height);
     void setAudio(Vector<uint8_t>&& audioSpecificConfig);
-    // a seek: the next sample starts a new epoch
-    void flush();
-    void addVideo(int64_t dts, int64_t pts, bool sync, const uint8_t* data, size_t size);
+    // the page goes to a time, the next flush belongs to it
+    void seek(int64_t time);
+    // WebCore sends a track again. only a seek to a time that no segment holds starts a new epoch, an overlap or
+    // a removal goes on in the same stream
+    void flush(bool video);
+    void addVideo(int64_t dts, int64_t pts, bool sync, RefPtr<MseVideoConfig>&&, const uint8_t* data, size_t size);
     void addAudio(int64_t pts, const uint8_t* data, size_t size);
     // endOfStream: what is left is cut and the playlist ends
     void end();
+    // all of a track went in and the page said that nothing follows
+    void trackDone(bool video);
 
     // the stream of the current epoch, retained (release it with yozora_hls_release), null before the first one
     yozora_hls* retainStream(unsigned* epoch);
@@ -54,6 +66,9 @@ public:
 private:
     MseSession();
     bool ensureEpoch(unsigned& startedEpoch) WTF_REQUIRES_LOCK(m_lock);
+    void restart() WTF_REQUIRES_LOCK(m_lock);
+    void putVideo(int64_t dts, int64_t pts, bool sync, RefPtr<MseVideoConfig>&&, const uint8_t* data, size_t size, bool& fail) WTF_REQUIRES_LOCK(m_lock);
+    void putEarly(bool& fail) WTF_REQUIRES_LOCK(m_lock);
     void report(yozora_hls_status, const char* what, bool& fail) WTF_REQUIRES_LOCK(m_lock);
     void notify(unsigned startedEpoch, bool failed);
 
@@ -61,6 +76,7 @@ private:
         bool video;
         int64_t dts, pts;
         bool sync;
+        RefPtr<MseVideoConfig> config;
         Vector<uint8_t> data;
     };
 
@@ -74,7 +90,9 @@ private:
     RefPtr<Callbacks> m_callbacks WTF_GUARDED_BY_LOCK(m_lock);
     bool m_wantVideo WTF_GUARDED_BY_LOCK(m_lock) { false };
     bool m_wantAudio WTF_GUARDED_BY_LOCK(m_lock) { false };
-    Vector<uint8_t> m_avcc WTF_GUARDED_BY_LOCK(m_lock);
+    RefPtr<MseVideoConfig> m_videoConfig WTF_GUARDED_BY_LOCK(m_lock);
+    // the one the stream got last
+    RefPtr<MseVideoConfig> m_streamConfig WTF_GUARDED_BY_LOCK(m_lock);
     Vector<uint8_t> m_audioConfig WTF_GUARDED_BY_LOCK(m_lock);
     unsigned m_width WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     unsigned m_height WTF_GUARDED_BY_LOCK(m_lock) { 0 };
@@ -85,6 +103,9 @@ private:
     // the epoch broke (a sample the muxer refused, no memory): nothing more goes into it until the next seek
     bool m_broken WTF_GUARDED_BY_LOCK(m_lock) { false };
     bool m_ended WTF_GUARDED_BY_LOCK(m_lock) { false };
+    bool m_videoDone WTF_GUARDED_BY_LOCK(m_lock) { false };
+    bool m_audioDone WTF_GUARDED_BY_LOCK(m_lock) { false };
+    std::optional<int64_t> m_seekTime WTF_GUARDED_BY_LOCK(m_lock);
     // samples that came before the config of every wanted track, kept for the epoch that they open
     Vector<Early> m_early WTF_GUARDED_BY_LOCK(m_lock);
     size_t m_earlyBytes WTF_GUARDED_BY_LOCK(m_lock) { 0 };

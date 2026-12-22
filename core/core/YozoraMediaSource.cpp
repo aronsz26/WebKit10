@@ -90,10 +90,10 @@ void MseSession::wantTracks(bool video, bool audio)
     m_wantAudio = m_wantAudio || audio;
 }
 
-void MseSession::setVideo(Vector<uint8_t>&& avcc, unsigned width, unsigned height)
+void MseSession::setVideo(Ref<MseVideoConfig>&& config, unsigned width, unsigned height)
 {
     Locker locker { m_lock };
-    m_avcc = WTF::move(avcc);
+    m_videoConfig = WTF::move(config);
     m_width = width;
     m_height = height;
 }
@@ -104,16 +104,36 @@ void MseSession::setAudio(Vector<uint8_t>&& config)
     m_audioConfig = WTF::move(config);
 }
 
-void MseSession::flush()
+void MseSession::seek(int64_t time)
 {
     Locker locker { m_lock };
+    m_seekTime = time;
+}
+
+void MseSession::flush(bool video)
+{
+    Locker locker { m_lock };
+    if (auto time = std::exchange(m_seekTime, std::nullopt); time && (m_broken || !yozora_hls_holds(m_hls, *time))) {
+        restart();
+        return;
+    }
+    // audio that comes again is skipped by its time
+    if (video)
+        yozora_hls_resync(m_hls);
+}
+
+void MseSession::restart()
+{
     if (m_hls) {
         yozora_hls_release(m_hls);
         m_hls = nullptr;
     }
+    m_streamConfig = nullptr;
     m_needsEpoch = true;
     m_broken = false;
     m_ended = false;
+    m_videoDone = false;
+    m_audioDone = false;
     m_early.clear();
     m_earlyBytes = 0;
 }
@@ -123,17 +143,18 @@ bool MseSession::ensureEpoch(unsigned& startedEpoch)
 {
     if (m_hls)
         return true;
-    if ((m_wantVideo && m_avcc.isEmpty()) || (m_wantAudio && m_audioConfig.isEmpty()))
+    if ((m_wantVideo && !m_videoConfig) || (m_wantAudio && m_audioConfig.isEmpty()))
         return false;
     yozora_hls* hls = nullptr;
     if (yozora_hls_create(m_wantVideo, m_wantAudio, &hls) != YOZORA_HLS_OK)
         return false;
-    if ((m_wantVideo && yozora_hls_set_video(hls, m_avcc.span().data(), m_avcc.size()) != YOZORA_HLS_OK)
+    if ((m_wantVideo && yozora_hls_set_video(hls, m_videoConfig->avcc.span().data(), m_videoConfig->avcc.size()) != YOZORA_HLS_OK)
         || (m_wantAudio && yozora_hls_set_audio(hls, m_audioConfig.span().data(), m_audioConfig.size()) != YOZORA_HLS_OK)) {
         yozora_hls_release(hls);
         return false;
     }
     m_hls = hls;
+    m_streamConfig = m_videoConfig;
     m_needsEpoch = false;
     startedEpoch = ++m_epoch;
     yozora_log(YOZORA_LOG_INFO, "mse", "epoch %u started: video %d, audio %d, %u samples came before the config", startedEpoch, m_wantVideo ? 1 : 0, m_wantAudio ? 1 : 0, static_cast<unsigned>(m_early.size()));
@@ -149,12 +170,38 @@ void MseSession::report(yozora_hls_status status, const char* what, bool& fail)
     yozora_log(YOZORA_LOG_ERROR, "mse", "%s: %s, the epoch is broken until the next seek", what, describe(status));
 }
 
-void MseSession::addVideo(int64_t dts, int64_t pts, bool sync, const uint8_t* data, size_t size)
+void MseSession::putVideo(int64_t dts, int64_t pts, bool sync, RefPtr<MseVideoConfig>&& config, const uint8_t* data, size_t size, bool& fail)
+{
+    if (config && config != m_streamConfig) {
+        report(yozora_hls_set_video(m_hls, config->avcc.span().data(), config->avcc.size()), "video config", fail);
+        m_streamConfig = WTF::move(config);
+    }
+    if (!m_broken)
+        report(yozora_hls_add_video(m_hls, dts, pts, sync, data, size), "video sample", fail);
+}
+
+// what waited for the config of the other track
+void MseSession::putEarly(bool& fail)
+{
+    auto early = std::exchange(m_early, { });
+    m_earlyBytes = 0;
+    for (auto& item : early) {
+        if (m_broken)
+            return;
+        if (item.video)
+            putVideo(item.dts, item.pts, item.sync, WTF::move(item.config), item.data.span().data(), item.data.size(), fail);
+        else
+            report(yozora_hls_add_audio(m_hls, item.pts, item.data.span().data(), item.data.size()), "epoch start", fail);
+    }
+}
+
+void MseSession::addVideo(int64_t dts, int64_t pts, bool sync, RefPtr<MseVideoConfig>&& config, const uint8_t* data, size_t size)
 {
     unsigned started = 0;
     bool fail = false;
     {
         Locker locker { m_lock };
+        m_videoDone = false;
         if (m_broken || m_ended)
             return;
         if (!ensureEpoch(started)) {
@@ -162,21 +209,15 @@ void MseSession::addVideo(int64_t dts, int64_t pts, bool sync, const uint8_t* da
                 m_broken = true;
                 fail = true;
             } else {
-                m_early.append(Early { true, dts, pts, sync, Vector<uint8_t>(std::span<const uint8_t> { data, size }) });
+                m_early.append(Early { true, dts, pts, sync, WTF::move(config), Vector<uint8_t>(std::span<const uint8_t> { data, size }) });
                 m_earlyBytes += size;
                 return;
             }
         } else {
-            if (started) {
-                auto early = std::exchange(m_early, { });
-                m_earlyBytes = 0;
-                for (auto& item : early) {
-                    report(item.video ? yozora_hls_add_video(m_hls, item.dts, item.pts, item.sync, item.data.span().data(), item.data.size())
-                                      : yozora_hls_add_audio(m_hls, item.pts, item.data.span().data(), item.data.size()), "epoch start", fail);
-                }
-            }
+            if (started)
+                putEarly(fail);
             if (!m_broken)
-                report(yozora_hls_add_video(m_hls, dts, pts, sync, data, size), "video sample", fail);
+                putVideo(dts, pts, sync, WTF::move(config), data, size, fail);
         }
     }
     notify(started, fail);
@@ -188,6 +229,7 @@ void MseSession::addAudio(int64_t pts, const uint8_t* data, size_t size)
     bool fail = false;
     {
         Locker locker { m_lock };
+        m_audioDone = false;
         if (m_broken || m_ended)
             return;
         if (!ensureEpoch(started)) {
@@ -195,19 +237,13 @@ void MseSession::addAudio(int64_t pts, const uint8_t* data, size_t size)
                 m_broken = true;
                 fail = true;
             } else {
-                m_early.append(Early { false, pts, pts, true, Vector<uint8_t>(std::span<const uint8_t> { data, size }) });
+                m_early.append(Early { false, pts, pts, true, nullptr, Vector<uint8_t>(std::span<const uint8_t> { data, size }) });
                 m_earlyBytes += size;
                 return;
             }
         } else {
-            if (started) {
-                auto early = std::exchange(m_early, { });
-                m_earlyBytes = 0;
-                for (auto& item : early) {
-                    report(item.video ? yozora_hls_add_video(m_hls, item.dts, item.pts, item.sync, item.data.span().data(), item.data.size())
-                                      : yozora_hls_add_audio(m_hls, item.pts, item.data.span().data(), item.data.size()), "epoch start", fail);
-                }
-            }
+            if (started)
+                putEarly(fail);
             if (!m_broken)
                 report(yozora_hls_add_audio(m_hls, pts, data, size), "audio sample", fail);
         }
@@ -220,13 +256,24 @@ void MseSession::end()
     bool fail = false;
     {
         Locker locker { m_lock };
-        if (m_ended || m_broken)
+        // without a stream the samples are still to come, trackDone ends it then
+        if (m_ended || m_broken || !m_hls)
             return;
         m_ended = true;
-        if (m_hls)
-            report(yozora_hls_end(m_hls), "end of stream", fail);
+        report(yozora_hls_end(m_hls), "end of stream", fail);
     }
     notify(0, fail);
+}
+
+void MseSession::trackDone(bool video)
+{
+    {
+        Locker locker { m_lock };
+        (video ? m_videoDone : m_audioDone) = true;
+        if ((m_wantVideo && !m_videoDone) || (m_wantAudio && !m_audioDone))
+            return;
+    }
+    end();
 }
 
 // the callbacks run outside the lock, they may call back into the session
@@ -261,7 +308,8 @@ yozora_hls* MseSession::retainStream(unsigned* epoch)
 unsigned MseSession::epoch() const
 {
     Locker locker { m_lock };
-    return m_epoch;
+    // a stream that is gone is not the current one any more
+    return m_hls ? m_epoch : m_epoch + 1;
 }
 
 bool MseSession::hasVideo() const
@@ -292,21 +340,23 @@ namespace {
 
 class YozoraMediaSample final : public MediaSample {
 public:
-    static Ref<YozoraMediaSample> create(TrackID track, MediaTime pts, MediaTime dts, MediaTime duration, bool sync, FloatSize size, Vector<uint8_t>&& data)
+    static Ref<YozoraMediaSample> create(TrackID track, MediaTime pts, MediaTime dts, MediaTime duration, bool sync, FloatSize size, RefPtr<MseVideoConfig>&& config, Vector<uint8_t>&& data)
     {
-        return adoptRef(*new YozoraMediaSample(track, pts, dts, duration, sync, size, WTF::move(data)));
+        return adoptRef(*new YozoraMediaSample(track, pts, dts, duration, sync, size, WTF::move(config), WTF::move(data)));
     }
 
     std::span<const uint8_t> bytes() const { return m_data.span(); }
+    RefPtr<MseVideoConfig> config() const { return m_config; }
 
 private:
-    YozoraMediaSample(TrackID track, MediaTime pts, MediaTime dts, MediaTime duration, bool sync, FloatSize size, Vector<uint8_t>&& data)
+    YozoraMediaSample(TrackID track, MediaTime pts, MediaTime dts, MediaTime duration, bool sync, FloatSize size, RefPtr<MseVideoConfig>&& config, Vector<uint8_t>&& data)
         : m_track(track)
         , m_pts(pts)
         , m_dts(dts)
         , m_duration(duration)
         , m_sync(sync)
         , m_size(size)
+        , m_config(WTF::move(config))
         , m_data(WTF::move(data))
     {
     }
@@ -343,7 +393,7 @@ private:
 
     Ref<MediaSample> createNonDisplayingCopy() const final
     {
-        auto copy = create(m_track, m_pts, m_dts, m_duration, m_sync, m_size, Vector<uint8_t>(m_data));
+        auto copy = create(m_track, m_pts, m_dts, m_duration, m_sync, m_size, RefPtr { m_config }, Vector<uint8_t>(m_data));
         copy->m_nonDisplaying = true;
         return copy;
     }
@@ -351,7 +401,7 @@ private:
     Ref<MediaSample> createCopyWithAdjustedStartTime(const MediaTime& offset) const final
     {
         MediaTime clamped = std::max(MediaTime::zeroTime(), std::min(offset, m_duration));
-        return create(m_track, m_pts + clamped, m_dts + clamped, m_duration - clamped, m_sync, m_size, Vector<uint8_t>(m_data));
+        return create(m_track, m_pts + clamped, m_dts + clamped, m_duration - clamped, m_sync, m_size, RefPtr { m_config }, Vector<uint8_t>(m_data));
     }
 
     TrackID m_track;
@@ -359,6 +409,7 @@ private:
     bool m_sync;
     bool m_nonDisplaying { false };
     FloatSize m_size;
+    RefPtr<MseVideoConfig> m_config;
     Vector<uint8_t> m_data;
 };
 
@@ -415,8 +466,8 @@ bool supported(const ContentType& type, bool& video, bool& audio)
         String lower = codec.convertToASCIILowercase();
         if (lower.startsWith("avc1"_s) || lower.startsWith("avc3"_s))
             video = true;
-        else if (lower.startsWith("mp4a.40."_s) || lower == "mp4a.67"_s)
-            audio = true;
+        else if (lower == "mp4a.40.2"_s || lower == "mp4a.40.02"_s || lower == "mp4a.67"_s)
+            audio = true; // no HE-AAC, the muxer cannot carry it
         else
             return false;
     }
@@ -438,7 +489,8 @@ private:
     Ref<MediaPromise> appendInternal(Ref<SharedBuffer>&&) final;
     void resetParserStateInternal() final;
     bool canSwitchToType(const ContentType&) final;
-    void flush(TrackID) final { m_session->flush(); }
+    void flush(TrackID track) final { m_session->flush(track == m_videoTrack); }
+    void allSamplesInTrackEnqueued(TrackID track) final { m_session->trackDone(track == m_videoTrack); }
     void enqueueSample(Ref<MediaSample>&&, TrackID) final;
     // the stream takes every sample at once, they wait in memory in the segments and the player trims what
     // lies behind the position
@@ -460,6 +512,8 @@ private:
 
     Ref<MseSession> m_session;
     yozora_mp4* m_parser { nullptr };
+    std::optional<TrackID> m_videoTrack;
+    RefPtr<MseVideoConfig> m_videoConfig;
 };
 
 class YozoraMediaSourcePrivate final : public MediaSourcePrivate
@@ -599,7 +653,9 @@ int YozoraSourceBufferPrivate::initialized(void* context, const yozora_mp4_track
             info.track = YozoraVideoTrack::create(track.id);
             info.description = YozoraMediaDescription::create(String::fromLatin1(codec), true);
             segment.videoTracks.append(WTF::move(info));
-            self.m_session->setVideo(Vector<uint8_t>(std::span { track.config, track.config_size }), track.width, track.height);
+            self.m_videoTrack = track.id;
+            self.m_videoConfig = adoptRef(*new MseVideoConfig(Vector<uint8_t>(std::span { track.config, track.config_size })));
+            self.m_session->setVideo(Ref { *self.m_videoConfig }, track.width, track.height);
         } else if (track.kind == YOZORA_MP4_TRACK_AUDIO) {
             InitializationSegment::AudioTrackInformation info;
             info.track = YozoraAudioTrack::create(track.id);
@@ -616,9 +672,10 @@ int YozoraSourceBufferPrivate::initialized(void* context, const yozora_mp4_track
 int YozoraSourceBufferPrivate::sampled(void* context, const yozora_mp4_track* track, const yozora_mp4_sample* sample)
 {
     auto& self = *static_cast<YozoraSourceBufferPrivate*>(context);
-    FloatSize size = track->kind == YOZORA_MP4_TRACK_VIDEO ? FloatSize(track->width, track->height) : FloatSize();
+    bool video = track->kind == YOZORA_MP4_TRACK_VIDEO;
+    FloatSize size = video ? FloatSize(track->width, track->height) : FloatSize();
     self.didReceiveSample(YozoraMediaSample::create(track->id, MediaTime(sample->pts, track->timescale), MediaTime(sample->dts, track->timescale),
-        MediaTime(sample->duration, track->timescale), sample->sync != 0, size, Vector<uint8_t>(std::span { sample->data, sample->size })));
+        MediaTime(sample->duration, track->timescale), sample->sync != 0, size, video ? self.m_videoConfig : nullptr, Vector<uint8_t>(std::span { sample->data, sample->size })));
     return 0;
 }
 
@@ -648,7 +705,7 @@ void YozoraSourceBufferPrivate::enqueueSample(Ref<MediaSample>&& sample, TrackID
     if (sample->presentationSize().isEmpty())
         m_session->addAudio(pts, bytes.data(), bytes.size());
     else
-        m_session->addVideo(dts, pts, sample->isSync(), bytes.data(), bytes.size());
+        m_session->addVideo(dts, pts, sample->isSync(), own.config(), bytes.data(), bytes.size());
 }
 
 }
