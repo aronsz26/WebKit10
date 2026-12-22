@@ -104,6 +104,10 @@ static CADisplayLink *YZLink;
     CGSize _coreSize;
     float _coreRaster;
     int _restoreScroll;
+    // how far down each page of the tab stood when it was left, and the place in the tab a way back or forward goes to
+    NSMutableDictionary *_rows;
+    int _row;
+    int _goingTo;
     // what the tab was told last
     BOOL _loading;
     BOOL _secure;
@@ -361,6 +365,7 @@ static void YZStartEngine(void) {
     CFArrayAppendValue(YZPages, self);
     _view = [[YZPageView alloc] initWithFrame:CGRectMake(0, 0, 320, 320)];
     _view.delegate = self;
+    _goingTo = -1;
     return self;
 }
 
@@ -375,6 +380,7 @@ static void YZStartEngine(void) {
     [_url release];
     [_title release];
     [_entryURL release];
+    [_rows release];
     [_findText release];
     [_photos release];
     _opener.delegate = nil;
@@ -484,6 +490,7 @@ static void YZStartEngine(void) {
     _hasScene = NO;
     _state = YOZORA_LOAD_IDLE;
     _historySerial = yozora_core_history_serial(core);
+    _row = 0;
     _coreSize = CGSizeZero;
     _view.core = _core;
     [self seedHistory];
@@ -531,7 +538,9 @@ static void YZStartEngine(void) {
     _location = nil;
     [_view stopFling];
     // a page that comes back is loaded again and goes to where it stood
-    _restoreScroll = yozora_core_scroll_y(_core);
+    if (!_restoreScroll)
+        _restoreScroll = yozora_core_scroll_y(_core);
+    [self keepRow:_restoreScroll];
     for (YZMediaPlayer *player in [_players allValues])
         [player shutDown];
     [_players release];
@@ -594,6 +603,7 @@ static void YZStartEngine(void) {
 
 - (void)loadURL:(NSURL *)url {
     _restoreScroll = 0;
+    _goingTo = -1;
     [self tellLoading:url];
     [self withCore:^{
         [self wake];
@@ -616,11 +626,12 @@ static void YZStartEngine(void) {
     if (!reachable) {
         int scroll = _core ? 0 : _restoreScroll;
         [self destroyCore];
-        _restoreScroll = (int)index == current ? scroll : 0;
+        _restoreScroll = (int)index == current && scroll ? scroll : [self rowAt:(int)index url:[item URLString]];
+        _goingTo = -1;
         YZWebLock();
         [[[[_document browserView] webView] backForwardList] goToItem:item];
     } else
-        _restoreScroll = 0;
+        _goingTo = (int)index;
     [self tellLoading:[NSURL URLWithString:[item URLString]]];
     [self withCore:^{
         [self wake];
@@ -670,12 +681,29 @@ static void YZStartEngine(void) {
     return item;
 }
 
+// the address goes with the place, the list may have moved on
+- (NSString *)rowKeyAt:(int)place url:(NSString *)url { return [NSString stringWithFormat:@"%d %@", place, url]; }
+
+- (int)rowAt:(int)place url:(NSString *)url { return [[_rows objectForKey:[self rowKeyAt:place url:url]] intValue]; }
+
+- (void)keepRow:(int)row {
+    if (!_entries || !_entryURL)
+        return;
+    if (!_rows)
+        _rows = [[NSMutableDictionary alloc] init];
+    [_rows setObject:[NSNumber numberWithInt:row] forKey:[self rowKeyAt:_base + _current url:_entryURL]];
+}
+
 // the list of the core is copied into the list of the web view, which Safari saves and shows
 - (void)syncHistory {
+    // read before the serial, so it is never the row of the page after
+    int row = yozora_core_scroll_y(_core);
     unsigned serial = yozora_core_history_serial(_core);
     const char *text = _state == YOZORA_LOAD_COMPLETE ? yozora_core_url(_core) : NULL;
     // a page that changes its address by script does it in the entry it stands on
     BOOL moved = text && *text && _entries && !(_entryURL && !strcmp(text, [_entryURL UTF8String]));
+    if (serial == _historySerial)
+        _row = row;
     if (serial == _historySerial && !moved)
         return;
     BOOL committed = serial != _historySerial;
@@ -699,6 +727,15 @@ static void YZStartEngine(void) {
         if (now)
             [urls replaceObjectAtIndex:entry withObject:now];
     }
+    if (committed && _entries && entry != _current) {
+        // a page that was left before it got to its place keeps that place
+        [self keepRow:_restoreScroll ? _restoreScroll : _row];
+        // only a way back ends at a lower place, a new page and a way forward both go up
+        BOOL known = entry < _current || _goingTo == _base + entry;
+        _restoreScroll = known ? [self rowAt:_base + entry url:[urls objectAtIndex:entry]] : 0;
+    }
+    if (committed)
+        _goingTo = -1;
     [_entryURL release];
     _entryURL = [[urls objectAtIndex:entry] retain];
     _entries = count;
@@ -1052,19 +1089,36 @@ static void YZStartEngine(void) {
         _secure = secure;
         [_document browserLoadingControllerDidUpdateSecurity:_controller];
     }
-    if (_restoreScroll && state == YOZORA_LOAD_COMPLETE) {
-        int scroll = _restoreScroll;
-        _restoreScroll = 0;
-        yozora_core_scroll(_core, scroll);
-        if (_shown)
-            [YZScroll() setContentOffset:CGPointMake(0, [self barsHidden:YES])];
-    }
+    [self restorePlace];
     // told once, a page that stays white looks like a fault otherwise
     if (_shown && !_reportedEmpty && !_alert && state == YOZORA_LOAD_COMPLETE && ![YZSettings largeScripts] && yozora_core_empty_page(_core)) {
         _reportedEmpty = YES;
         [self askKind:YZAlertScripts title:[self host] message:YZSafariText(@"This page stays empty without its large scripts. They need a lot of memory and make the iPhone slow.")
               confirm:YZSafariText(@"Allow")];
     }
+}
+
+// as soon as the page is long enough, or has all it gets. a finger on the page ends the wait
+- (void)restorePlace {
+    if (!_restoreScroll)
+        return;
+    if (_view.active || _state == YOZORA_LOAD_FAILED) {
+        _restoreScroll = 0;
+        return;
+    }
+    int top, bottom;
+    yozora_core_scroll_range(_core, &top, &bottom);
+    if (bottom < _restoreScroll && _state != YOZORA_LOAD_COMPLETE)
+        return;
+    // the core takes a long way in pieces
+    for (int left = _restoreScroll - yozora_core_scroll_y(_core), moved; left; left -= moved) {
+        if (!(moved = yozora_core_scroll(_core, left)))
+            break;
+    }
+    _row = yozora_core_scroll_y(_core);
+    _restoreScroll = 0;
+    if (_shown)
+        [YZScroll() setContentOffset:CGPointMake(0, [self barsHidden:YES])];
 }
 
 - (void)loadFailed {
