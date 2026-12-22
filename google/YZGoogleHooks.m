@@ -120,6 +120,12 @@ static void new_dealloc(UIWebView *self, SEL _cmd) {
     [YZGooglePage webViewGoes:self];
     old_dealloc(self, _cmd);
 }
+// settings, privacy, browsing: clear third party cookies
+static void (*old_cookiesCleared)(id, SEL);
+static void new_cookiesCleared(id self, SEL _cmd) {
+    [YZGooglePage clearSiteData];
+    old_cookiesCleared(self, _cmd);
+}
 
 @interface YZGoogleWatcher : NSObject
 @end
@@ -147,6 +153,7 @@ __attribute__((visibility("default"))) void webkit6_google_start(void) {
     YZTake(request, "request");
     YZTake(evaluate, "stringByEvaluatingJavaScriptFromString:");
     YZTake(dealloc, "dealloc");
+    old_cookiesCleared = (__typeof__(old_cookiesCleared))YZHook(@"GMOSearchDomainManager", @"cookiesCleared", (IMP)new_cookiesCleared);
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:[YZGoogleWatcher class] selector:@selector(memory) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     [center addObserver:[YZGoogleWatcher class] selector:@selector(background) name:UIApplicationDidEnterBackgroundNotification object:nil];

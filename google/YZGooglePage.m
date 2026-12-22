@@ -87,7 +87,7 @@ static CADisplayLink *YZLink;
     NSString *_agreed;
     NSString *_url;
     NSString *_title;
-    // a picture search goes out under another address, the app keeps the one it asked for and marks its tab by it
+    // some searches go out under another address, the app keeps the one it asked for and marks its tab by it
     NSString *_asked;
     NSString *_askedURL;
     unsigned _historySerial;
@@ -596,10 +596,16 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     });
 }
 
-// google answers a picture search that names this app with an error 400, the same search without the name is the page every browser gets
-static BOOL YZPictureSearch(NSURL *url) {
-    return [[url host] hasPrefix:@"www.google."] && [[url path] isEqualToString:@"/search"] &&
-        ([[url query] rangeOfString:@"tbm=isch"].length || [[url query] rangeOfString:@"udm=2"].length);
+// searches google no longer takes the way this app asks for them. pictures and shopping want no app name in the address (error 400, "not
+// available"), books over http often end on the start page
+static BOOL YZSpecialSearch(NSURL *url) {
+    if (![[url host] hasPrefix:@"www.google."] || ![[url path] isEqualToString:@"/search"])
+        return NO;
+    for (NSString *part in [[url query] componentsSeparatedByString:@"&"]) {
+        if ([[NSArray arrayWithObjects:@"tbm=isch", @"udm=2", @"tbm=shop", @"udm=28", @"tbm=bks", @"udm=36", @"udm=books", nil] containsObject:part])
+            return YES;
+    }
+    return NO;
 }
 
 static NSString *YZQueryValue(NSURL *url, NSString *name) {
@@ -611,14 +617,14 @@ static NSString *YZQueryValue(NSURL *url, NSString *name) {
 }
 
 static NSString *YZAddress(NSURL *url) {
-    if (!YZPictureSearch(url))
+    if (!YZSpecialSearch(url))
         return [url absoluteString];
     NSMutableArray *kept = [NSMutableArray array];
     for (NSString *part in [[url query] componentsSeparatedByString:@"&"]) {
         if (![part isEqualToString:@"client=mobilesearchapp"] && ![part isEqualToString:@"source=mobilesearchapp"])
             [kept addObject:part];
     }
-    return [NSString stringWithFormat:@"%@://%@/search?%@", [url scheme], [url host], [kept componentsJoinedByString:@"&"]];
+    return [NSString stringWithFormat:@"https://%@/search?%@", [url host], [kept componentsJoinedByString:@"&"]];
 }
 
 - (void)loadRequest:(NSURLRequest *)request {
@@ -719,7 +725,7 @@ static NSString *YZAddress(NSURL *url) {
         return _url;
     // the page writes itself other addresses for the same search
     NSURL *now = [NSURL URLWithString:_url];
-    return YZPictureSearch(now) && [YZQueryValue(now, @"q=") isEqualToString:YZQueryValue([NSURL URLWithString:_askedURL], @"q=")] ? _asked : _url;
+    return YZSpecialSearch(now) && [YZQueryValue(now, @"q=") isEqualToString:YZQueryValue([NSURL URLWithString:_askedURL], @"q=")] ? _asked : _url;
 }
 
 - (NSURLRequest *)request { return [self requestForAddress:[self address]]; }
@@ -1131,7 +1137,7 @@ static int YZErrorCode(yozora_page_error error) {
 - (UIView *)stage { return [self root].view; }
 
 - (void)followAddress:(NSString *)address kind:(yozora_navigation_kind)kind {
-    if ([address isEqualToString:_agreed] || (_asked && !_askedURL && YZPictureSearch([NSURL URLWithString:address]))) {
+    if ([address isEqualToString:_agreed] || (_asked && !_askedURL && YZSpecialSearch([NSURL URLWithString:address]))) {
         yozora_core_answer_external(_core, 0);
         return;
     }
