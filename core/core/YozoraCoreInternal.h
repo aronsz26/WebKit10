@@ -103,6 +103,8 @@ struct yozora_core {
     uint64_t token { 0 };
     // the core already began the navigation for the load that is about to start
     bool begun { false };
+    // the page went on to this load by itself
+    bool led_on { false };
     bool committed { false };
     WTF::CString url;
     WTF::CString title;

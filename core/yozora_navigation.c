@@ -14,6 +14,7 @@ struct yozora_navigation {
     int replace;
     char pending_url[YOZORA_URL_CAP];
     yozora_record *entries[YOZORA_NAVIGATION_ENTRIES];
+    unsigned char leads_on[YOZORA_NAVIGATION_ENTRIES];
 };
 
 yozora_status yozora_navigation_create(yozora_navigation **out) {
@@ -143,9 +144,11 @@ static void append(yozora_navigation *navigation, yozora_record *entry) {
         free(navigation->entries[0]);
         memmove(navigation->entries, navigation->entries + 1,
                 (YOZORA_NAVIGATION_ENTRIES - 1) * sizeof navigation->entries[0]);
+        memmove(navigation->leads_on, navigation->leads_on + 1, YOZORA_NAVIGATION_ENTRIES - 1);
         --navigation->count;
     }
     navigation->current = navigation->count;
+    navigation->leads_on[navigation->count] = 0;
     navigation->entries[navigation->count++] = entry;
 }
 
@@ -174,6 +177,21 @@ yozora_status yozora_navigation_step(yozora_navigation *navigation, int offset) 
     if (!navigation->count || target < 0 || target >= navigation->count) return YOZORA_NOT_FOUND;
     navigation->current = (uint32_t)target;
     return YOZORA_OK;
+}
+
+void yozora_navigation_led_on(yozora_navigation *navigation) {
+    if (navigation && navigation->count && navigation->current && !navigation->replace)
+        navigation->leads_on[navigation->current - 1] = 1;
+}
+
+int yozora_navigation_back_over(const yozora_navigation *navigation, int offset) {
+    int64_t target;
+    if (!navigation || offset >= 0) return offset;
+    target = (int64_t)navigation->current + offset;
+    while (target > 0 && target < navigation->count && navigation->leads_on[target]) --target;
+    /* nothing else before it, better there than nowhere */
+    if (target < 0 || target >= navigation->count || navigation->leads_on[target]) return offset;
+    return (int)(target - navigation->current);
 }
 
 yozora_status yozora_navigation_rename(yozora_navigation *navigation, const char *url) {
@@ -206,6 +224,7 @@ yozora_status yozora_navigation_commit(yozora_navigation *navigation, uint64_t t
     if (navigation->replace) {
         free(navigation->entries[navigation->target]);
         navigation->entries[navigation->target] = entry;
+        navigation->leads_on[navigation->target] = 0;
         navigation->current = navigation->target;
     } else {
         append(navigation, entry);

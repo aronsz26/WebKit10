@@ -463,6 +463,8 @@ int main(int argc, char** argv)
                 yozora_hit hit;
                 if (yozora_core_take_hit(core, &hit))
                     std::fprintf(stderr, "yozora-render: long press sheet link %s image %s media %s\n", hit.link, hit.image, hit.media);
+            } else if (action == "back") {
+                yozora_core_back(core);
             } else if (action.compare(0, 9, "download:") == 0) {
                 // the download of a link, image or video from the sheet of a long press
                 yozora_core_download(core, action.c_str() + 9);

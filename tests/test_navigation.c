@@ -116,6 +116,40 @@ int main(void) {
     for (i = 0; i < YOZORA_NAVIGATION_ENTRIES * 2; ++i)
         assert(yozora_navigation_push(navigation, "https://example.test/many", 400) == YOZORA_OK);
     assert(yozora_navigation_read(navigation, &snapshot) == YOZORA_OK && snapshot.entry_count == YOZORA_NAVIGATION_ENTRIES);
+    {
+        /* 0 home, 1 leads on, 2 story */
+        yozora_navigation *way = NULL;
+        assert(yozora_navigation_create(&way) == YOZORA_OK);
+        load(way, "https://example.test/home", 1);
+        yozora_navigation_led_on(way);
+        assert(yozora_navigation_back_over(way, -1) == -1);
+        load(way, "https://example.test/read", 2);
+        load(way, "https://story.test/", 3);
+        assert(yozora_navigation_back_over(way, -1) == -1);
+        yozora_navigation_led_on(way);
+        assert(yozora_navigation_back_over(way, -1) == -2);
+        assert(yozora_navigation_back_over(way, 1) == 1);
+        assert(yozora_navigation_go(way, -2, &token) == YOZORA_OK);
+        assert(yozora_navigation_commit(way, token, "https://example.test/home", "", 4) == YOZORA_OK);
+        yozora_navigation_led_on(way);
+        /* a touch opened this one, the mark of the entry it replaced is gone */
+        load(way, "https://example.test/other", 5);
+        load(way, "https://story.test/", 6);
+        assert(yozora_navigation_back_over(way, -1) == -1);
+        yozora_navigation_destroy(way);
+        /* the first page led on: there is nothing before it */
+        assert(yozora_navigation_create(&way) == YOZORA_OK);
+        load(way, "https://example.test/read", 1);
+        load(way, "https://story.test/", 2);
+        yozora_navigation_led_on(way);
+        assert(yozora_navigation_back_over(way, -1) == -1);
+        /* the marks move with a full list */
+        for (i = 0; i < YOZORA_NAVIGATION_ENTRIES - 2; ++i) load(way, "https://example.test/more", 3);
+        yozora_navigation_led_on(way);
+        load(way, "https://example.test/last", 4);
+        assert(yozora_navigation_back_over(way, -2) == -3);
+        yozora_navigation_destroy(way);
+    }
     yozora_navigation_destroy(navigation);
     yozora_navigation_destroy(NULL);
     puts("navigation: stale callbacks, commit boundaries, redirects, cancellation and bounded traversal passed");

@@ -56,6 +56,10 @@ yozora_status yozora_navigation_go(yozora_navigation *navigation, int offset, ui
 yozora_status yozora_navigation_push(yozora_navigation *navigation, const char *url, int64_t time_ms);
 /* the page went to another entry of its own without a load */
 yozora_status yozora_navigation_step(yozora_navigation *navigation, int offset);
+/* the document just committed was opened by the page before it, without a touch: that page only leads on */
+void yozora_navigation_led_on(yozora_navigation *navigation);
+/* a way back that ends on such a page goes on to the one before it, or the page would send the person forward again */
+int yozora_navigation_back_over(const yozora_navigation *navigation, int offset);
 /* the page changed the address of the entry it stands on */
 yozora_status yozora_navigation_rename(yozora_navigation *navigation, const char *url);
 /* the address of an entry, NULL outside the list */

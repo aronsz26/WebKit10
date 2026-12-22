@@ -1058,7 +1058,7 @@ static void core_go(yozora_core& core, int offset)
     auto acknowledge = makeScopeExit([&] { load_started(core); });
     auto& loader = core.page->localMainFrame()->loader();
     if (offset == -1)
-        offset = core_history_back_offset(core);
+        offset = yozora_navigation_back_over(core.navigation, core_history_back_offset(core));
     // an entry the open page made itself is no load. a load that was on its way to another page ends
     bool leaving = loader.provisionalDocumentLoader();
     if (leaving)
@@ -1222,6 +1222,7 @@ void core_nav_started(yozora_core& core, const URL& url)
     core.state = YOZORA_LOAD_LOADING;
     core.committed = false;
     core.progress = 0.05f;
+    core.led_on = false;
     if (core.begun) {
         core.begun = false;
         return;
@@ -1233,6 +1234,9 @@ void core_nav_started(yozora_core& core, const URL& url)
         return;
     }
     core.url = text;
+    RefPtr frame = core.page->localMainFrame();
+    RefPtr document = frame ? frame->document() : nullptr;
+    core.led_on = document && !document->hasRecentUserInteractionForNavigationFromJS();
 }
 
 void core_nav_redirected(yozora_core& core, LocalFrame& frame, const URL& url)
@@ -1293,6 +1297,9 @@ void core_nav_committed(yozora_core& core, const URL& url)
     yozora_status status = yozora_navigation_commit(core.navigation, core.token, text.data(), "", now_ms());
     if (status != YOZORA_OK)
         return;
+    if (core.led_on)
+        yozora_navigation_led_on(core.navigation);
+    core.led_on = false;
     core.url = text;
     core.committed = true;
     core.document_shown = true;

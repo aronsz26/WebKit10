@@ -40,19 +40,40 @@ function run() {
 </script>"""
 
 
+# a page that only leads on, as the stories of google news do: the way back goes past it
+HOME = """<!doctype html><title>home</title><script>new Image().src = '/said?home ' + history.length</script>
+<a href=/read style="position:absolute;left:0;top:0;width:200px;height:100px">story</a>"""
+READ = """<!doctype html><title>read</title><script>onload = function() { setTimeout(function() { location.href = '/story' }, 300) }</script>"""
+STORY = """<!doctype html><title>story</title>story"""
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *arguments):
         pass
 
     def do_GET(self):
         requests.append(unquote(self.path))
-        page = {"/one": ONE, "/two": TWO}.get(self.path.split("?")[0], "")
+        page = {"/one": ONE, "/two": TWO, "/home": HOME, "/read": READ, "/story": STORY}.get(self.path.split("?")[0], "")
         body = page.encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8" if page else "image/gif")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def visit(path, actions):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="yozora-history-") as directory:
+            result = subprocess.run([sys.argv[1], str(ROOT / "app/fonts"), str(ROOT / "app/ca-bundle.crt"),
+                                     f"http://127.0.0.1:{server.server_address[1]}{path}", str(Path(directory) / "page.png"), "320", "480"],
+                                    capture_output=True, text=True, timeout=90, env=dict(os.environ, YOZORA_RENDER_ACTIONS=actions))
+        assert result.returncode == 0, result.stderr
+        return result.stderr
+    finally:
+        server.shutdown()
 
 
 def main():
@@ -84,6 +105,10 @@ def main():
         "one-shown",
     ]), "\n".join(requests)
     assert [line for line in requests if line.startswith("/two")] == ["/two"], requests
+    requests.clear()
+    log = visit("/home", "tap:50,50;wait:2500;back;wait:1500")
+    assert "yozora-render: title home" in log, (log[-600:], requests)
+    assert [line for line in requests if line == "/read"] == ["/read"], requests
     print("history: entries of a page, going through them without a load and leaving to another page passed")
 
 

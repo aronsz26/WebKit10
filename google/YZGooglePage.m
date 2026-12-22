@@ -1026,7 +1026,9 @@ static int YZErrorCode(yozora_page_error error) {
         _rows = [[NSMutableDictionary alloc] init];
     // the rows are still those of the page before
     [_rows setObject:[NSNumber numberWithInt:_coreY] forKey:[NSNumber numberWithInt:_place]];
-    NSNumber *row = _goingTo == place ? [_rows objectForKey:[NSNumber numberWithInt:place]] : nil;
+    // the way back may skip pages that only led on
+    BOOL arrived = _goingTo == place || (_goingTo >= 0 && _goingTo < _place && place < _goingTo);
+    NSNumber *row = arrived ? [_rows objectForKey:[NSNumber numberWithInt:place]] : nil;
     if (row)
         _restoreScroll = [row intValue];
     _place = place;
