@@ -1,0 +1,352 @@
+#include "config.h"
+#include "YozoraScriptLimits.h"
+#include "YozoraCoreInternal.h"
+#include "YozoraSites.h"
+#include "../yozora_budget.h"
+#include "../yozora_font_unpack.h"
+#include "../yozora_log.h"
+#include "CommonVM.h"
+#include "DOMWrapperWorld.h"
+#include "DocumentPage.h"
+#include "HTMLBodyElement.h"
+#include "HTMLElement.h"
+#include "LocalFrameInlines.h"
+#include "Page.h"
+#include "ScriptController.h"
+#include <JavaScriptCore/JSLock.h>
+#include <JavaScriptCore/VM.h>
+#include <JavaScriptCore/Watchdog.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/RunLoop.h>
+#include <wtf/WeakPtr.h>
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <string>
+
+using namespace WebCore;
+
+namespace WebCore {
+extern bool (*yozoraRefusesInlineScript)(Document&, size_t);
+extern void* (*yozoraUnpackFont)(const void*, size_t, size_t*);
+}
+
+namespace {
+
+// set from the interface thread, read on the core thread
+std::atomic<bool> limiting { true };
+std::atomic<unsigned> script_limit { 0 };
+std::atomic<unsigned> page_limit { 0 };
+std::atomic<unsigned> seconds_limit { 0 };
+
+bool allowed(const URL& firstParty)
+{
+    auto host = firstParty.host().utf8();
+    std::string name(host.data(), host.length());
+    return !name.empty() && YozoraSites::getForHost(YOZORA_SITE_LARGE_SCRIPTS, name) == YOZORA_GRANT_ALLOW;
+}
+
+void use_device_limits()
+{
+    if (script_limit.load())
+        return;
+    yozora_device device;
+    yozora_device_info(&device);
+    yozora_script_limits limits;
+    yozora_script_limits_for(device.memory_mb, &limits);
+    // the environment decides when it is set, for measuring what a site needs
+    auto kilobytes = [](const char* name, unsigned otherwise) { auto* value = std::getenv(name); return value ? static_cast<unsigned>(std::atoi(value)) : otherwise; };
+    page_limit = kilobytes("YOZORA_SCRIPT_PAGE_KB", limits.page_kb) * 1024;
+    seconds_limit = limits.seconds;
+    script_limit = kilobytes("YOZORA_SCRIPT_KB", limits.script_kb) * 1024;
+}
+
+// the pages share one vm and the vm does not say whose script runs, so a page that is allowed lets all of them run
+bool should_end(JSC::JSGlobalObject*, void*, void*)
+{
+    if (!limiting.load())
+        return false;
+    bool end = true;
+    yozora_for_each_core([&](yozora_core& core) {
+        RefPtr frame = core.page ? core.page->localMainFrame() : nullptr;
+        RefPtr document = frame ? frame->document() : nullptr;
+        if (document && !core.suspended && allowed(document->url()))
+            end = false;
+    });
+    if (end)
+        yozora_log(YOZORA_LOG_INFO, "script", "a script ran for more than %u s and was ended", seconds_limit.load());
+    return end;
+}
+
+bool refuses_inline(Document& document, size_t length)
+{
+    RefPtr page = document.page();
+    if (!page || !YozoraScriptLimits::refuses(page.get(), document.firstPartyForCookies(), length)) {
+        YozoraScriptLimits::took(page.get(), length);
+        YozoraScriptLimits::ran(page.get(), document.url(), length);
+        return false;
+    }
+    YozoraScriptLimits::skipped(page.get(), document.url(), length);
+    return true;
+}
+
+}
+
+namespace YozoraScriptLimits {
+
+// a page that is nothing but the question about cookies, derstandard.at/consent, has no other way on than its dialog. on pages that show their text
+// under such a dialog it stays out like any large script
+static bool isConsentDialog(const URL& firstParty, const URL& script)
+{
+    if (!firstParty.path().containsIgnoringASCIICase("consent"_s))
+        return false;
+    auto host = script.host();
+    for (auto word : { "cmp"_s, "consent"_s, "privacy"_s, "cookie"_s, "sourcepoint"_s, "didomi"_s, "usercentrics"_s, "onetrust"_s }) {
+        if (host.containsIgnoringASCIICase(word))
+            return true;
+    }
+    return false;
+}
+
+bool refuses(Page* page, const URL& firstParty, size_t bytes, size_t counted, const URL& script)
+{
+    if (!limiting.load())
+        return false;
+    if (bytes <= 512 * 1024 && isConsentDialog(firstParty, script))
+        return false;
+    use_device_limits();
+    auto* core = page ? yozora_core_for_page(page) : nullptr;
+    size_t taken = core && core->script_bytes > counted ? core->script_bytes - counted : 0;
+    if (bytes <= script_limit.load() && taken + bytes <= page_limit.load())
+        return false;
+    return !allowed(firstParty);
+}
+
+void took(Page* page, size_t bytes)
+{
+    if (auto* core = page ? yozora_core_for_page(page) : nullptr)
+        core->script_bytes += bytes;
+}
+
+void gaveBack(Page* page, size_t bytes)
+{
+    // the page may have begun to load something else, which starts at zero
+    if (auto* core = page ? yozora_core_for_page(page) : nullptr)
+        core->script_bytes -= std::min<size_t>(core->script_bytes, bytes);
+}
+
+void ran(Page* page, const URL& script, size_t bytes)
+{
+    static const bool trace = std::getenv("YOZORA_SCRIPT_TRACE");
+    if (!trace || !bytes)
+        return;
+    auto* core = page ? yozora_core_for_page(page) : nullptr;
+    auto address = script.string().left(150).utf8();
+    yozora_log(YOZORA_LOG_INFO, "script", "took %zu KB, %zu KB on the page: %s", bytes / 1024, core ? core->script_bytes / 1024 : 0, address.data());
+}
+
+void skipped(Page* page, const URL& script, size_t bytes)
+{
+    unsigned count = 0;
+    if (auto* core = page ? yozora_core_for_page(page) : nullptr) {
+        count = ++core->skipped_scripts;
+        core->refused_scripts.add(script.string());
+        // the pictures and the scrolling of a page are looked after when it has loaded. one that asks for its large scripts later gets that a moment after
+        if (core->state == YOZORA_LOAD_COMPLETE && !core->filling_pictures) {
+            core->filling_pictures = true;
+            RunLoop::mainSingleton().dispatchAfter(1_s, [page = WeakPtr { *page }] {
+                auto* core = page ? yozora_core_for_page(page.get()) : nullptr;
+                if (!core)
+                    return;
+                core->filling_pictures = false;
+                if (core->state == YOZORA_LOAD_COMPLETE)
+                    fillPictures(*core);
+            });
+        }
+    }
+    // krone.at brings seven hundred small ones after its budget is used up
+    if (count > 20)
+        return;
+    auto host = script.host().utf8();
+    yozora_log(YOZORA_LOG_INFO, "script", "skipped a script of %zu KB or more from %s", bytes / 1024, host.data());
+}
+
+bool refusedBefore(Page* page, const URL& script)
+{
+    auto* core = page ? yozora_core_for_page(page) : nullptr;
+    return core && core->refused_scripts.contains(script.string());
+}
+
+void reset(yozora_core& core)
+{
+    core.refused_scripts.clear();
+    core.script_bytes = 0;
+    core.empty_page = false;
+    core.skipped_scripts = 0;
+}
+
+// pages leave their pictures to a script. without it the address still stands in the page: in a data attribute, in what
+// the page keeps for browsers without scripts, or on an element only the script knows. a picture that is there stays as it is
+static constexpr auto pictures = R"js((function () {
+    var empty = function (img) { var src = img.getAttribute('src'); return !src || /^(data:|about:)/.test(src) || (img.complete && img.naturalWidth === 1); };
+    var each = function (root, selector, visit) { Array.prototype.forEach.call(root.querySelectorAll(selector), visit); };
+    var first = function (element, names) { for (var i = 0; i < names.length; ++i) { var value = element.getAttribute(names[i]); if (value) return value; } return null; };
+    var sources = ['data-src', 'data-lazy-src', 'data-original', 'data-lazy'], sets = ['data-srcset', 'data-lazy-srcset'];
+    each(document, 'img', function (img) {
+        var src = first(img, sources), set = first(img, sets);
+        if ((!src && !set) || !empty(img) || img.getAttribute('srcset')) return;
+        img.loading = 'lazy';
+        if (img.parentNode && img.parentNode.tagName === 'PICTURE')
+            each(img.parentNode, 'source', function (source) { var own = first(source, sets); if (own) source.setAttribute('srcset', own); });
+        if (set && /\s[\d.]+[wx]/.test(set)) img.setAttribute('srcset', set);
+        if (src) img.setAttribute('src', src);
+        img.style.opacity = 1;
+    });
+    // google keeps the addresses of its result pictures in a list that its large script goes through
+    each(document, 'script:not([src])', function (script) {
+        var list = /\bgoogle\.ldi=(\{[^}]*\})/.exec(script.textContent);
+        if (!list) return;
+        try { list = JSON.parse(list[1]); } catch (error) { return; }
+        Object.keys(list).forEach(function (id) {
+            var img = document.getElementById(id);
+            if (img && img.tagName === 'IMG' && empty(img)) { img.loading = 'lazy'; img.src = list[id]; }
+        });
+    });
+    // a rule that takes away every element of a kind, pictures aside
+    var hides = /(^|[,}])\s*(\*|html|body|main|section|article|table|div|span|p|ul|a)\s*(,[^{}]*)?\{[^}]*(display\s*:\s*none|visibility\s*:\s*hidden)/i;
+    each(document, 'noscript', function (element) {
+        if (!/<(style|img|picture)/i.test(element.textContent)) return;
+        var inside = new DOMParser().parseFromString(element.textContent, 'text/html');
+        // google hides its whole page there and sends the browser on. a page that ran its small scripts needs none of that
+        if (inside.querySelector('meta[http-equiv=refresh i]')) return;
+        each(inside, 'style', function (style) { if (hides.test(style.textContent)) return; var own = document.createElement('style'); own.textContent = style.textContent; document.head.appendChild(own); });
+        var only = inside.body.children;
+        if (only.length !== 1 || !/^(IMG|PICTURE)$/.test(only[0].tagName) || !element.parentNode) return;
+        var before = element.previousElementSibling, shown = before && (before.tagName === 'IMG' ? before : before.tagName === 'PICTURE' ? before.querySelector('img') : null);
+        if (shown && !empty(shown)) return;
+        var kept = only[0].tagName === 'IMG' ? only[0] : only[0].querySelector('img');
+        // a picture of one point counts visitors. asked before the copy, which begins to load as soon as it exists
+        if (!kept || kept.getAttribute('width') === '1' || kept.getAttribute('height') === '1') return;
+        kept.setAttribute('loading', 'lazy');
+        var copy = document.importNode(only[0], true);
+        if (shown) before.style.display = 'none';
+        element.parentNode.insertBefore(copy, element);
+    });
+    each(document, ':not(:defined)[src]', function (element) {
+        var src = element.getAttribute('src');
+        if (!/\.(jpe?g|png|webp|gif|avif)([?#]|$)/i.test(src)) return;
+        var img = element.querySelector('img');
+        if (img && !empty(img)) return;
+        if (!img) element.appendChild(img = document.createElement('img'));
+        img.loading = 'lazy';
+        img.alt = element.getAttribute('alt') || '';
+        img.style.cssText += ';display:block;width:100%;height:auto;opacity:1';
+        img.src = src;
+    });
+    // boxes that shimmer until the script brings their content would do so for ever, each one a layer of its own
+    var endless = document.getAnimations().filter(function (animation) { return animation.effect && animation.effect.getTiming().iterations === Infinity; });
+    if (endless.length > 12) endless.forEach(function (animation) { animation.cancel(); });
+    // a page stops scrolling when it opens a dialog. where the script of the dialog was left out nothing is ever shown and the page stays as it is
+    // (heise.de and the question about cookies): it scrolls again when it is held and nothing lies over it a moment later
+    if (window.yozoraHeld) return;
+    window.yozoraHeld = true;
+    var root = document.documentElement, waiting = 0;
+    var covered = function () {
+        return [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75]].some(function (at) {
+            for (var element = document.elementFromPoint(innerWidth * at[0], innerHeight * at[1]); element && element !== document.body && element !== root; element = element.parentElement) {
+                var box = element.getBoundingClientRect();
+                if (box.width * box.height < innerWidth * innerHeight * 0.2) continue;
+                if (element.tagName === 'DIALOG' || getComputedStyle(element).position === 'fixed') return true;
+            }
+            return false;
+        });
+    };
+    var release = function () {
+        waiting = 0;
+        var body = document.body;
+        if (!body) return;
+        var own = getComputedStyle(body), fixed = own.position === 'fixed';
+        var held = fixed || own.overflowY === 'hidden' || getComputedStyle(root).overflowY === 'hidden';
+        if (!held || Math.max(body.scrollHeight, root.scrollHeight) < innerHeight * 1.2 || covered()) return;
+        [root, body].forEach(function (element) { element.style.setProperty('overflow', 'visible', 'important'); });
+        if (fixed) body.style.setProperty('position', 'static', 'important');
+    };
+    var later = function () { if (waiting) clearTimeout(waiting); waiting = setTimeout(release, 2500); };
+    var watcher = new MutationObserver(later);
+    [root, document.body].forEach(function (element) { if (element) watcher.observe(element, { attributes: true, attributeFilter: ['class', 'style'] }); });
+    later();
+})())js"_s;
+
+void fillPictures(yozora_core& core)
+{
+    if (!core.skipped_scripts.load())
+        return;
+    RefPtr frame = core.page ? core.page->localMainFrame() : nullptr;
+    if (!frame)
+        return;
+    static NeverDestroyed<Ref<DOMWrapperWorld>> world { DOMWrapperWorld::create(commonVM(), DOMWrapperWorld::Type::User, "yozora-pictures"_s) };
+    // the world has no window until a script runs in it
+    frame->script().executeUserAgentScriptInWorldIgnoringException(world.get(), "0"_s, false);
+    frame->script().executeUserAgentScriptInWorldIgnoringException(world.get(), pictures, false);
+}
+
+void noteEmptyPage(yozora_core& core)
+{
+    if (!core.skipped_scripts.load())
+        return;
+    // small scripts may still bring something
+    RunLoop::mainSingleton().dispatchAfter(2_s, [page = WeakPtr { *core.page }] {
+        auto* core = page ? yozora_core_for_page(page.get()) : nullptr;
+        RefPtr frame = core && core->state == YOZORA_LOAD_COMPLETE && core->skipped_scripts.load() ? page->localMainFrame() : nullptr;
+        RefPtr document = frame ? frame->document() : nullptr;
+        RefPtr body = document ? document->body() : nullptr;
+        if (!body || !body->innerText().containsOnly<isASCIIWhitespace>())
+            return;
+        auto picture = document->querySelector("img,svg,video,canvas,input"_s);
+        if (picture.hasException() || picture.releaseReturnValue())
+            return;
+        core->empty_page = true;
+        yozora_log(YOZORA_LOG_INFO, "script", "the page stays empty without its large scripts");
+    });
+}
+
+void installTimeLimit()
+{
+    use_device_limits();
+    yozoraRefusesInlineScript = refuses_inline;
+    yozoraUnpackFont = yozora_font_unpack;
+    if (!seconds_limit.load())
+        return;
+    Ref vm = commonVM();
+    JSC::JSLockHolder lock(vm.get());
+    vm->ensureWatchdog().setTimeLimit(Seconds(seconds_limit.load()), should_end);
+}
+
+}
+
+extern "C" void yozora_set_large_scripts(int enabled) { limiting = !enabled; }
+
+extern "C" void yozora_large_scripts_set_site(const char* host, int allow)
+{
+    if (!host || !*host)
+        return;
+    if (allow)
+        YozoraSites::remember(YOZORA_SITE_LARGE_SCRIPTS, host, YOZORA_GRANT_ALLOW);
+    else
+        yozora_site_remove(YOZORA_SITE_LARGE_SCRIPTS, host);
+}
+
+extern "C" int yozora_large_scripts_site(const char* host)
+{
+    return host && *host && YozoraSites::getForHost(YOZORA_SITE_LARGE_SCRIPTS, host) == YOZORA_GRANT_ALLOW ? 1 : 0;
+}
+
+extern "C" int yozora_core_empty_page(yozora_core* core)
+{
+    return core && core->empty_page.load() ? 1 : 0;
+}
+
+extern "C" unsigned yozora_core_skipped_scripts(yozora_core* core)
+{
+    return core ? core->skipped_scripts.load() : 0;
+}

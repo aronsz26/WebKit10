@@ -15,6 +15,8 @@ public:
     ~Raster();
     void submit(std::shared_ptr<const Scene>);
     void scroll(int y, uint64_t revision = 0);
+    // a page that moved and changed nothing else: the scene submitted last stays, its place follows as with a scene of that revision
+    void follow(int y, uint64_t revision);
     void reset();
     // frees the tiles that the last pass did not use and keeps what it made, for a first warning about memory
     void trimUnused();

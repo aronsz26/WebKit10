@@ -35,6 +35,10 @@ typedef struct {
     float x, y, scale;
     yozora_image *image;
     void *surface;
+    /* every pixel has full alpha, the tile needs no blending */
+    int opaque;
+    /* another number for every painted tile, the address of a surface comes back when it is used again */
+    uint64_t serial;
 } yozora_scene_tile;
 typedef struct {
     uint64_t id, parent, mask;

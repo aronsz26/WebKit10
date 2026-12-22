@@ -31,6 +31,9 @@
 #include <tuple>
 #include <mutex>
 #include "../yozora_log.h"
+#if defined(__APPLE__) && defined(__arm__)
+#include "YozoraSurfacePool.h"
+#endif
 
 struct yozora_scene {
     std::atomic<unsigned> references { 1 };
@@ -124,6 +127,16 @@ struct CachedTile {
     // every pixel has full alpha, so what lies under the tile cannot show
     bool opaque { false };
     void* surface { nullptr };
+    uint64_t serial { nextSerial() };
+
+    static uint64_t nextSerial()
+    {
+        // tiles enter the caches of several rasters, each on its own thread
+        static std::mutex lock;
+        static uint64_t last = 0;
+        std::lock_guard<std::mutex> guard(lock);
+        return ++last;
+    }
 };
 
 bool tileView(yozora_scene_tile& view, const CachedTile& tile, int x, int y, float scale)
@@ -134,7 +147,7 @@ bool tileView(yozora_scene_tile& view, const CachedTile& tile, int x, int y, flo
     view = { static_cast<const uint8_t*>(pixels.addr()), pixels.rowBytes(),
         static_cast<unsigned>(tile.image->width()), static_cast<unsigned>(tile.image->height()),
         static_cast<float>(x * tileWidth), static_cast<float>(y * tileHeight), scale,
-        reinterpret_cast<yozora_image*>(tile.image.get()), tile.surface };
+        reinterpret_cast<yozora_image*>(tile.image.get()), tile.surface, tile.opaque ? 1 : 0, tile.serial };
     return true;
 }
 
@@ -253,9 +266,13 @@ static long tileDelayMicroseconds()
 void drawTile(SkCanvas& canvas, SkImage* previous, void* argument)
 {
     auto& job = *static_cast<TileJob*>(argument);
-    canvas.clear(SK_ColorTRANSPARENT);
-    if (previous) {
-        canvas.drawImage(previous, 0, 0);
+    if (!previous)
+        canvas.clear(SK_ColorTRANSPARENT);
+    else {
+        // the old tile has the same size, its pixels are copied and not blended
+        SkPaint copy;
+        copy.setBlendMode(SkBlendMode::kSrc);
+        canvas.drawImage(previous, 0, 0, SkSamplingOptions(), &copy);
         SkRegion changed;
         for (unsigned j = 0; j < job.changes.count; ++j) {
             auto rect = job.changes.rects[j];
@@ -287,7 +304,37 @@ void paintTile(TileJob& job)
         return;
     }
 #endif
-    auto surface = SkSurfaces::Raster(SkImageInfo::Make(job.width, job.height, kBGRA_8888_SkColorType, kPremul_SkAlphaType));
+    const auto info = SkImageInfo::Make(job.width, job.height, kBGRA_8888_SkColorType, kPremul_SkAlphaType);
+#if defined(__APPLE__) && defined(__arm__)
+    // the compositor reads the memory the tile is painted into. an image has its pixels copied on the main thread when it reaches the screen,
+    // half a megabyte for a tile, and stays in memory twice
+    if (auto* shared = SurfacePool::singleton().take(job.width, job.height)) {
+        auto target = SkSurfaces::WrapPixels(info, shared->pixels, shared->row_bytes);
+        if (target) {
+            drawTile(*target->getCanvas(), job.previous.get(), &job);
+            SkPixmap drawn(info, shared->pixels, shared->row_bytes);
+            auto scanned = scan(drawn);
+            target.reset();
+            SurfacePool::singleton().painted(shared);
+            job.empty = scanned.empty;
+            job.opaque = scanned.opaque;
+            if (!job.empty) {
+                job.image = SkImages::RasterFromPixmap(drawn, [](const void*, void* context) { SurfacePool::singleton().give(static_cast<SurfacePool::Entry*>(context)); }, shared);
+                if (job.image) {
+                    job.surface = shared->surface;
+                    return;
+                }
+            }
+            SurfacePool::singleton().give(shared);
+            if (job.empty)
+                return;
+        } else {
+            SurfacePool::singleton().painted(shared);
+            SurfacePool::singleton().give(shared);
+        }
+    }
+#endif
+    auto surface = SkSurfaces::Raster(info);
     if (!surface) {
         job.failed = true;
         return;
@@ -311,6 +358,17 @@ void paintTile(TileJob& job)
     job.opaque = scanned.opaque;
     if (job.empty)
         job.image = nullptr;
+}
+
+// tiles that are missing are seen at once, a script that waits a few milliseconds is not. under the thread of the interface, which has 47 in an
+// app that is in front, over the 31 every other thread has
+void raisePriority()
+{
+#if defined(__APPLE__) && defined(__arm__)
+    struct sched_param parameter { };
+    parameter.sched_priority = 40;
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &parameter);
+#endif
 }
 
 // helper threads that paint tiles for the passes of every raster of the process. the pass thread paints too
@@ -390,6 +448,7 @@ private:
 
     static void* run(void* argument)
     {
+        raisePriority();
         auto& pool = *static_cast<TilePool*>(argument);
         for (;;) {
             pthread_mutex_lock(&pool.m_lock);
@@ -465,10 +524,11 @@ struct Raster::State {
     bool flatten { false };
     int scroll_y { 0 };
     uint64_t scroll_revision { 0 };
-    // counts moves of the scroll target, a pass that only fills the margin gives way when it changes
-    std::atomic<uint64_t> scroll_tick { 0 };
+    // where the page is now, a pass that only fills the margin gives way once this is half a screen from where the pass began
+    std::atomic<int> scroll_now { 0 };
+    // how fast the page moves, in points a second
+    float speed { 0 };
     // the side the page moved to last: the margin is wider there and its rows are made first
-    int last_target { 0 };
     int direction { 1 };
     // the document rows the last finished pass held tiles for, a scroll that stays inside needs no pass for the viewport alone
     uint64_t settled_generation { 0 };
@@ -525,12 +585,49 @@ struct Raster::State {
             || target + static_cast<int>(source.height) > settled_bottom;
     }
 
+    // called with the lock held: the page is at y now
+    void moved(int y)
+    {
+        if (scroll_y == y)
+            return;
+        auto now = Clock::now();
+        float seconds = last_scroll_move == Clock::time_point() ? 1 : std::chrono::duration<float>(now - last_scroll_move).count();
+        // the first move after a rest says nothing about speed
+        speed = seconds > 0.15f ? 0 : speed * 0.6f + 0.4f * std::abs(y - scroll_y) / std::max(seconds, 0.008f);
+        // a jump over a whole screen lands where nothing is made yet
+        if (scene && std::abs(y - scroll_y) >= static_cast<int>(scene->height))
+            speed = std::max(speed, scene->height * 4.0f);
+        last_scroll_move = now;
+        direction = y > scroll_y ? 1 : -1;
+        scroll_y = y;
+        scroll_now = y;
+    }
+
+    // called with the lock held after a move: false while the tiles that are ready still reach far enough ahead. the interface moves the layers
+    // by itself, so nothing has to be painted or handed over for a move within them. a pass that puts the margin around the new place follows
+    // when the page rests
+    bool needsPass()
+    {
+        if (flatten || !scene || !settled_generation || needsViewportPass(*scene, scroll_y))
+            return true;
+        float ahead = direction > 0 ? settled_bottom - scroll_y - static_cast<int>(scene->height) : scroll_y - settled_top;
+        auto reach = margin(*scene);
+        if (ahead < (direction > 0 ? reach.bottom : reach.top) * 0.6f)
+            return true;
+        if (!refine_pending) {
+            refine_pending = true;
+            refine_at = last_scroll_move + std::chrono::milliseconds(170);
+        } else
+            refine_at = std::max(refine_at, last_scroll_move + std::chrono::milliseconds(170));
+        return false;
+    }
+
     // a page over the pixel budget gives up tiles beyond the screen, never the frame. a viewport pass makes
     // only the tiles on screen and shows cached margin tiles, so a fast scroll sees pixels before the margin
     // is made
-    std::shared_ptr<yozora_scene> render(const Scene& source, int target, bool flat, uint64_t ticket, bool viewport_only, uint64_t tick, bool coarse)
+    std::shared_ptr<yozora_scene> render(const Scene& source, int target, bool flat, uint64_t ticket, bool viewport_only, bool coarse)
     {
-        return renderPass(source, target, flat, ticket, margin(source), viewport_only, tick, coarse);
+        return renderPass(source, target, flat, ticket, margin(source), viewport_only, coarse);
     }
 
     // a matrix that only scales and moves keeps a rectangle a rectangle, so a covered rectangle is the pixels it says
@@ -539,7 +636,7 @@ struct Raster::State {
         return matrix.isScaleTranslate() && matrix.getScaleX() > 0 && matrix.getScaleY() > 0;
     }
 
-    std::shared_ptr<yozora_scene> renderPass(const Scene& source, int target, bool flat, uint64_t ticket, Margin reach, bool viewport_only, uint64_t tick, bool coarse)
+    std::shared_ptr<yozora_scene> renderPass(const Scene& source, int target, bool flat, uint64_t ticket, Margin reach, bool viewport_only, bool coarse)
     {
         auto result = std::shared_ptr<yozora_scene>(new yozora_scene, yozora_scene_release);
         result->scroll_y = target;
@@ -967,8 +1064,9 @@ struct Raster::State {
                         ++result->rasterized;
                         if (previous_image)
                             ++result->partial;
-                        // the tiles made stay cached, the next pass starts from them. two tiles per pass keep a margin that never finishes moving
-                        if (!viewport_only && result->rasterized >= 2 && scroll_tick.load() != tick) {
+                        // the tiles made stay cached, the next pass starts from them. a move of a few points does not end the pass:
+                        // its tiles are wanted all the same, and a finger that keeps moving would never let one finish
+                        if (!viewport_only && result->rasterized >= 2 && std::abs(scroll_now.load() - target) > static_cast<int>(source.height / 2)) {
                             collect();
                             return nullptr;
                         }
@@ -1125,6 +1223,7 @@ struct Raster::State {
 
     static void* run(void* context)
     {
+        raisePriority();
         auto& state = *static_cast<State*>(context);
         for (;;) {
             pthread_mutex_lock(&state.lock);
@@ -1133,6 +1232,10 @@ struct Raster::State {
                 state.requested = true;
             }
             while (!state.stopping && !state.clear_cache && (!state.requested || !state.scene)) {
+                // a memory warning takes the scene away. waiting for a time that has passed would hold the lock for ever then, and
+                // the interface with it
+                if (!state.scene)
+                    state.refine_pending = false;
                 double delay = state.animationWakeDelay();
                 if (state.refine_pending) {
                     double until_refine = std::max(0.0, std::chrono::duration<double>(state.refine_at - Clock::now()).count());
@@ -1189,15 +1292,11 @@ struct Raster::State {
             int scroll = state.scroll_y;
             bool flat = state.flatten;
             auto ticket = state.revision.load();
-            auto tick = state.scroll_tick.load();
-            if (scroll != state.last_target) {
-                state.direction = scroll > state.last_target ? 1 : -1;
-                state.last_target = scroll;
-            }
             bool viewport_pass = !flat && state.needsViewportPass(*scene, scroll);
             // the page moved within the last moments: tiles of the screen that are missing are made coarse
+            // only when it moves faster than crisp ones can be made, a slow drag would pay for every tile twice
             bool moving = state.last_scroll_move != Clock::time_point() && Clock::now() - state.last_scroll_move < std::chrono::milliseconds(150);
-            bool coarse = !flat && moving && scene->scale > 1.01f;
+            bool coarse = !flat && moving && scene->scale > 1.01f && state.speed > scene->height * 2.0f;
             state.requested = false;
             // this pass is the refinement that was waited for
             if (state.refine_pending && Clock::now() >= state.refine_at)
@@ -1210,7 +1309,7 @@ struct Raster::State {
             unsigned first_coarse = 0;
             if (viewport_pass) {
                 // the viewport reaches the screen before the margin is made
-                auto first = state.render(*scene, scroll, flat, ticket, true, tick, coarse);
+                auto first = state.render(*scene, scroll, flat, ticket, true, coarse);
                 first_tiles = first ? first->images.size() : 0;
                 first_coarse = first ? first->coarse : 0;
                 pthread_mutex_lock(&state.lock);
@@ -1218,7 +1317,7 @@ struct Raster::State {
                 pthread_mutex_unlock(&state.lock);
                 began = Clock::now();
             }
-            auto output = state.render(*scene, scroll, flat, ticket, false, tick, coarse);
+            auto output = state.render(*scene, scroll, flat, ticket, false, coarse);
             unsigned coarse_tiles = first_coarse + (output ? output->coarse : 0);
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - began).count();
             pthread_mutex_lock(&state.lock);
@@ -1291,9 +1390,7 @@ void Raster::submit(std::shared_ptr<const Scene> scene)
     state.scene = std::move(scene);
     // a scene recorded before the latest finger move must not rewind the raster viewport
     if (state.scene->scroll_revision >= state.scroll_revision) {
-        if (state.scroll_y != state.scene->scroll_y)
-            { ++state.scroll_tick; state.last_scroll_move = Clock::now(); }
-        state.scroll_y = state.scene->scroll_y;
+        state.moved(state.scene->scroll_y);
         state.scroll_revision = state.scene->scroll_revision;
     }
     state.requested = true;
@@ -1312,10 +1409,24 @@ void Raster::scroll(int y, uint64_t revision)
         revision = state.scroll_revision + 1;
     if (revision > state.scroll_revision) {
         state.scroll_revision = revision;
-        if (state.scroll_y != y)
-            { ++state.scroll_tick; state.last_scroll_move = Clock::now(); }
-        state.scroll_y = y;
-        state.requested = true;
+        state.moved(y);
+        if (state.needsPass())
+            state.requested = true;
+        // also without a pass: the thread sleeps until the refinement that was just put off
+        pthread_cond_signal(&state.wake);
+    }
+    pthread_mutex_unlock(&state.lock);
+}
+
+void Raster::follow(int y, uint64_t revision)
+{
+    auto& state = *m_state;
+    pthread_mutex_lock(&state.lock);
+    if (revision >= state.scroll_revision && state.scroll_y != y) {
+        state.scroll_revision = revision;
+        state.moved(y);
+        if (state.needsPass())
+            state.requested = true;
         pthread_cond_signal(&state.wake);
     }
     pthread_mutex_unlock(&state.lock);

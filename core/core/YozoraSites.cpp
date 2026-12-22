@@ -8,7 +8,7 @@
 
 namespace {
 
-constexpr size_t kind_count = 3;
+constexpr size_t kind_count = 4;
 // a person does not decide for more sites than this, the oldest decision goes first
 constexpr size_t site_limit = 512;
 
@@ -24,6 +24,7 @@ Table tables[kind_count] = {
     // the header of the file the notifications wrote before this module, so the decisions that exist stay valid
     { "yozora-notifications 1", "notify", nullptr, { } },
     { "yozora-adblock-sites 1", "adblock", nullptr, { } },
+    { "yozora-script-sites 1", "script", nullptr, { } },
 };
 
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;

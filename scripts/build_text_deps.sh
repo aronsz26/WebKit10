@@ -21,7 +21,7 @@ yozora_harfbuzz="${YOZORA_HARFBUZZ_SRC:-${yozora_sources}/$(python3 -c 'import j
 yozora_slices=(host)
 if [[ "${yozora_mode}" == ios ]]; then
     export YOZORA_TC="${YOZORA_TC:?run through meow, which sets YOZORA_TC}"
-    yozora_slices=(armv7 arm64)
+    yozora_slices=(${YOZORA_SLICES:-armv7 arm64})
 fi
 
 for YOZORA_SLICE in "${yozora_slices[@]}"; do
@@ -42,7 +42,7 @@ for YOZORA_SLICE in "${yozora_slices[@]}"; do
         yozora_libraries+=" -lstdc++ -ldl -pthread"
     else
         export YOZORA_SLICE_MIN=7.0
-        [[ "${YOZORA_SLICE}" != armv7 ]] || export YOZORA_SLICE_MIN=5.0
+        [[ "${YOZORA_SLICE}" != armv7 ]] || export YOZORA_SLICE_MIN=6.0
         export YOZORA_SLICE_SDK="${yozora_deps}/sdk/iPhoneOS-${YOZORA_SLICE}.sdk"
         [[ -f "${YOZORA_SLICE_SDK}/usr/include/mach/mach.h" ]] || { echo "yozora: missing ${YOZORA_SLICE} SDK" >&2; exit 1; }
         yozora_c_flags="-B \"${YOZORA_TC}\" -mlinker-version=253"
@@ -69,7 +69,7 @@ if [[ "${yozora_mode}" == host ]]; then
     python3 -B "${yozora_root}/tests/test_text_probe.py" "${yozora_text_deps}/host/text/bin/yozora-text" \
         "${YOZORA_TEST_FONT:-${yozora_harfbuzz}/test/subset/data/fonts/Roboto-Regular.ttf}" \
         "${YOZORA_TEST_ARABIC_FONT:-${yozora_harfbuzz}/test/subset/data/fonts/Amiri-Regular.ttf}"
-else
+elif [[ "${YOZORA_SLICES:-}" != armv7 ]]; then
     mkdir -p "${yozora_build}/universal"
     for yozora_library in libfreetype.a libharfbuzz.a libharfbuzz-icu.a; do
         "${YOZORA_LIPO:-${YOZORA_TC}/lipo}" -create "${yozora_text_deps}/armv7/text/lib/${yozora_library}" \

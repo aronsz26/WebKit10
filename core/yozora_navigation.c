@@ -69,6 +69,51 @@ yozora_status yozora_navigation_reload(yozora_navigation *navigation, uint64_t *
     return begin(navigation, navigation->entries[navigation->current]->url, 1, navigation->current, token);
 }
 
+yozora_status yozora_navigation_go(yozora_navigation *navigation, int offset, uint64_t *token) {
+    int64_t target;
+    if (token) *token = 0;
+    if (!navigation || !token) return YOZORA_INVALID;
+    target = (int64_t)navigation->current + offset;
+    if (!navigation->count || target < 0 || target >= navigation->count) return YOZORA_NOT_FOUND;
+    return begin(navigation, navigation->entries[target]->url, 1, (uint32_t)target, token);
+}
+
+yozora_status yozora_navigation_seed(yozora_navigation *navigation, const char *const *urls, uint32_t count, uint32_t current) {
+    uint32_t i;
+    if (!navigation || !urls || !count || current >= count) return YOZORA_INVALID;
+    if (navigation->count) return YOZORA_STATE;
+    /* a list that is too long keeps the part around the current entry */
+    if (count > YOZORA_NAVIGATION_ENTRIES) {
+        uint32_t skip = current >= YOZORA_NAVIGATION_ENTRIES ? current - YOZORA_NAVIGATION_ENTRIES + 1 : 0;
+        urls += skip;
+        current -= skip;
+        count = YOZORA_NAVIGATION_ENTRIES;
+    }
+    for (i = 0; i < count; ++i)
+        if (yozora_url_text_check(urls[i]) != YOZORA_OK) return YOZORA_INVALID;
+    for (i = 0; i < count; ++i) {
+        yozora_record *entry = calloc(1, sizeof *entry);
+        if (!entry) {
+            while (i) free(navigation->entries[--i]);
+            return YOZORA_NOMEM;
+        }
+        memcpy(entry->url, urls[i], strlen(urls[i]) + 1);
+        entry->visits = 1;
+        navigation->entries[i] = entry;
+    }
+    navigation->count = count;
+    navigation->current = current;
+    return YOZORA_OK;
+}
+
+uint32_t yozora_navigation_current(const yozora_navigation *navigation) {
+    return navigation ? navigation->current : 0;
+}
+
+const char *yozora_navigation_entry(const yozora_navigation *navigation, uint32_t index) {
+    return navigation && index < navigation->count ? navigation->entries[index]->url : NULL;
+}
+
 static yozora_status check_token(const yozora_navigation *navigation, uint64_t token) {
     if (!navigation || !token) return YOZORA_INVALID;
     if (token != navigation->token) return YOZORA_STALE;
@@ -87,10 +132,63 @@ yozora_status yozora_navigation_redirect(yozora_navigation *navigation, uint64_t
     return YOZORA_OK;
 }
 
+static void append(yozora_navigation *navigation, yozora_record *entry) {
+    uint32_t i;
+    if (navigation->count) {
+        for (i = navigation->current + 1; i < navigation->count; ++i)
+            free(navigation->entries[i]);
+        navigation->count = navigation->current + 1;
+    }
+    if (navigation->count == YOZORA_NAVIGATION_ENTRIES) {
+        free(navigation->entries[0]);
+        memmove(navigation->entries, navigation->entries + 1,
+                (YOZORA_NAVIGATION_ENTRIES - 1) * sizeof navigation->entries[0]);
+        --navigation->count;
+    }
+    navigation->current = navigation->count;
+    navigation->entries[navigation->count++] = entry;
+}
+
+yozora_status yozora_navigation_push(yozora_navigation *navigation, const char *url, int64_t time_ms) {
+    yozora_record *entry;
+    yozora_status status;
+    if (!navigation || time_ms < 0) return YOZORA_INVALID;
+    if (!navigation->count) return YOZORA_STATE;
+    status = yozora_url_text_check(url);
+    if (status != YOZORA_OK) return status;
+    entry = calloc(1, sizeof *entry);
+    if (!entry) return YOZORA_NOMEM;
+    memcpy(entry->url, url, strlen(url) + 1);
+    entry->time_ms = time_ms;
+    entry->visits = 1;
+    append(navigation, entry);
+    /* a load under way to an entry by its place would find another one there, it becomes a new entry */
+    navigation->replace = 0;
+    return YOZORA_OK;
+}
+
+yozora_status yozora_navigation_step(yozora_navigation *navigation, int offset) {
+    int64_t target;
+    if (!navigation) return YOZORA_INVALID;
+    target = (int64_t)navigation->current + offset;
+    if (!navigation->count || target < 0 || target >= navigation->count) return YOZORA_NOT_FOUND;
+    navigation->current = (uint32_t)target;
+    return YOZORA_OK;
+}
+
+yozora_status yozora_navigation_rename(yozora_navigation *navigation, const char *url) {
+    yozora_status status;
+    if (!navigation) return YOZORA_INVALID;
+    if (!navigation->count) return YOZORA_STATE;
+    status = yozora_url_text_check(url);
+    if (status != YOZORA_OK) return status;
+    memmove(navigation->entries[navigation->current]->url, url, strlen(url) + 1);
+    return YOZORA_OK;
+}
+
 yozora_status yozora_navigation_commit(yozora_navigation *navigation, uint64_t token,
                                      const char *url, const char *title, int64_t time_ms) {
     yozora_record *entry;
-    uint32_t i;
     yozora_status status = check_token(navigation, token);
     if (status != YOZORA_OK) return status;
     if (navigation->phase != YOZORA_NAV_PROVISIONAL) return YOZORA_STATE;
@@ -110,19 +208,7 @@ yozora_status yozora_navigation_commit(yozora_navigation *navigation, uint64_t t
         navigation->entries[navigation->target] = entry;
         navigation->current = navigation->target;
     } else {
-        if (navigation->count) {
-            for (i = navigation->current + 1; i < navigation->count; ++i)
-                free(navigation->entries[i]);
-            navigation->count = navigation->current + 1;
-        }
-        if (navigation->count == YOZORA_NAVIGATION_ENTRIES) {
-            free(navigation->entries[0]);
-            memmove(navigation->entries, navigation->entries + 1,
-                    (YOZORA_NAVIGATION_ENTRIES - 1) * sizeof navigation->entries[0]);
-            --navigation->count;
-        }
-        navigation->current = navigation->count;
-        navigation->entries[navigation->count++] = entry;
+        append(navigation, entry);
     }
     navigation->phase = YOZORA_NAV_COMMITTED;
     navigation->pending_url[0] = '\0';

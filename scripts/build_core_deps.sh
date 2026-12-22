@@ -14,7 +14,7 @@ yozora_sdk_v7="${YOZORA_SDK_V7:?set YOZORA_SDK_V7}"
 yozora_sdk_v64="${YOZORA_SDK_V64:?set YOZORA_SDK_V64}"
 [[ "${yozora_jobs}" =~ ^[1-8]$ ]] || { echo "yozora: YOZORA_CORE_JOBS must be between 1 and 8" >&2; exit 1; }
 [[ -x "${YOZORA_TC}/ld" ]] || { echo "yozora: missing Darwin linker at ${YOZORA_TC}" >&2; exit 1; }
-for yozora_sdk in "${yozora_sdk_v7}" "${yozora_sdk_v64}"; do
+for yozora_sdk in "${yozora_sdk_v7}"; do
     [[ -f "${yozora_sdk}/usr/include/mach/mach.h" ]] || { echo "yozora: missing Mach headers in ${yozora_sdk}" >&2; exit 1; }
 done
 python3 -B "${yozora_root}/scripts/fetch_core_deps.py"
@@ -34,11 +34,11 @@ fi
 make -C "${yozora_host_icu}" -j"${yozora_jobs}"
 make -C "${yozora_host_icu}" install
 
-for YOZORA_SLICE in armv7 arm64; do
+for YOZORA_SLICE in ${YOZORA_SLICES:-armv7 arm64}; do
     export YOZORA_SLICE
     if [[ "${YOZORA_SLICE}" == armv7 ]]; then
         yozora_sdk="${yozora_sdk_v7}"
-        export YOZORA_SLICE_MIN=5.0
+        export YOZORA_SLICE_MIN=6.0
     else
         yozora_sdk="${yozora_sdk_v64}"
         export YOZORA_SLICE_MIN=7.0
@@ -114,4 +114,4 @@ PY
     make -C "${yozora_icu_build}" -j"${yozora_jobs}"
     make -C "${yozora_icu_build}" install
 done
-bash "${yozora_root}/scripts/build_runtime_ios.sh"
+[[ "${YOZORA_SLICES:-}" == armv7 ]] || bash "${yozora_root}/scripts/build_runtime_ios.sh"

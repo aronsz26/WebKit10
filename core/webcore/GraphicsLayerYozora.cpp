@@ -46,6 +46,20 @@
 
 namespace WebCore {
 
+// what one pass over the layers may take, core thread only
+struct RecordingPass {
+    MonotonicTime until;
+    bool incomplete { false };
+    int direction { 1 };
+    int scroll_y { 0 };
+};
+static RecordingPass& recordingPass()
+{
+    static NeverDestroyed<RecordingPass> pass;
+    return pass;
+}
+bool yozoraRecordingIncomplete() { return recordingPass().incomplete; }
+
 class YozoraGraphicsLayer final : public GraphicsLayer {
     WTF_MAKE_TZONE_ALLOCATED(YozoraGraphicsLayer);
 public:
@@ -69,6 +83,7 @@ public:
     void purge()
     {
         m_picture.reset();
+        m_strips.clear();
         m_changes.clear();
         m_damage.full = 1;
     }
@@ -322,6 +337,146 @@ public:
         client().notifyFlushRequired(this);
     }
 
+    // the drawing of one region of the layer
+    sk_sp<SkPicture> recordRegion(const FloatRect& region)
+    {
+        SkPictureRecorder recorder;
+        SkRTreeFactory boxes;
+        auto* canvas = recorder.beginRecording(SkRect::MakeXYWH(region.x(), region.y(), region.width(), region.height()), &boxes);
+        if (m_solid.isValid()) {
+            SkPaint paint;
+            paint.setColor(static_cast<SkColor>(m_solid));
+            auto rect = contentsRect();
+            canvas->drawRect(SkRect::MakeXYWH(rect.x(), rect.y(), rect.width(), rect.height()), paint);
+        }
+#if ENABLE(WEBGL)
+        if (hasCanvasFrame()) {
+            // the rect is empty until the backing sets one for contents that are not clipped: the frame then fills the layer
+            auto rect = contentsRect().isEmpty() ? FloatRect(FloatPoint(), size()) : contentsRect();
+            canvas->drawImageRect(m_canvasDelegate->frame(), SkRect::MakeXYWH(rect.x(), rect.y(), rect.width(), rect.height()), SkSamplingOptions(SkFilterMode::kLinear));
+        }
+#endif
+        if (drawsContent()) {
+            GraphicsContextSkia context(*canvas, RenderingMode::Unaccelerated, RenderingPurpose::LayerBacking);
+            paintGraphicsLayerContents(context, region, { GraphicsLayerPaintBehavior::ForceSynchronousImageDecode });
+        }
+        // a stand for hosts that record much faster than a phone: YOZORA_RECORD_DELAY_MS_PER_1000 is the
+        // time a recording takes per thousand points of height. zero outside the tests
+        static const long delayPerThousand = [] {
+            const char* text = std::getenv("YOZORA_RECORD_DELAY_MS_PER_1000");
+            long parsed = text ? std::atol(text) : 0;
+            return parsed < 0 ? 0 : (parsed > 2000 ? 2000 : parsed);
+        }();
+        if (delayPerThousand)
+            usleep(static_cast<useconds_t>(delayPerThousand * region.height()));
+        return recorder.finishRecordingAsPicture();
+    }
+
+    void recorded(const FloatRect& coverage)
+    {
+        m_coverage = coverage;
+        ++m_version;
+        m_changes.push_back({ m_version, m_damage });
+        if (m_changes.size() > 8)
+            m_changes.erase(m_changes.begin());
+        m_damage = { };
+    }
+
+    // a tall layer is recorded in strips: scrolling records the rows that come next and a change records the
+    // rows it touched, where one picture of four screens was made again for either. the strips on screen are
+    // made at once, the ones around it as far as the time of this pass goes
+    void recordStrips(const FloatRect& visible, const FloatRect& bounds)
+    {
+        float screen = visible.height() / 3;
+        float left = std::max(bounds.x(), std::floor(visible.x() - 128)), right = std::min(bounds.maxX(), std::ceil(visible.maxX() + 128));
+        bool sides = m_picture && !m_strips.empty() && m_coverage.x() <= std::max(bounds.x(), visible.x()) && m_coverage.maxX() >= std::min(bounds.maxX(), visible.maxX());
+        if (!sides || m_damage.full || bounds.location() != m_stripBounds.location() || bounds.width() != m_stripBounds.width())
+            m_strips.clear();
+        else {
+            left = m_coverage.x();
+            right = m_coverage.maxX();
+        }
+        auto row = [&](float y) { return static_cast<int>(std::floor(std::clamp(y, bounds.y(), std::max(bounds.y(), bounds.maxY() - 1)) / stripHeight)); };
+        bool up = recordingPass().direction < 0;
+        int first = row(visible.y() + screen), last = row(visible.y() + screen * 2);
+        int top = row(up ? visible.y() - screen : visible.y()), bottom = row(up ? visible.maxY() : visible.maxY() + screen);
+        // rows far from the screen are given up, a long page would keep the drawing of all it showed
+        int keep_top = row(visible.y() - screen * 1.5f), keep_bottom = row(visible.maxY() + screen * 1.5f);
+        std::erase_if(m_strips, [&](auto& strip) { return strip.first < keep_top || strip.first > keep_bottom; });
+        // the raster takes one block of rows: what is not joined to the screen is no use
+        auto joined = [&] {
+            for (int i = first; i <= last; ++i) {
+                if (m_strips.count(i))
+                    return true;
+            }
+            return false;
+        };
+        if (!joined())
+            m_strips.clear();
+        int had_top = m_strips.empty() ? first : m_strips.begin()->first, had_bottom = m_strips.empty() ? last : m_strips.rbegin()->first;
+        bool changed = m_damage.full || m_strips.empty();
+        // the page grew or shrank at its end, the last row held its old edge
+        if (bounds.height() != m_stripBounds.height()) {
+            int edge = static_cast<int>(std::floor((std::min(bounds.maxY(), m_stripBounds.maxY()) - 1) / stripHeight));
+            changed = std::erase_if(m_strips, [&](auto& strip) { return strip.first >= edge; }) || changed;
+        }
+        m_stripBounds = bounds;
+        if (m_damage.count) {
+            std::erase_if(m_strips, [&](auto& strip) {
+                return yozora_damage_intersects(&m_damage, { static_cast<int>(std::floor(left)), strip.first * stripHeight, static_cast<int>(std::ceil(right - left)), stripHeight });
+            });
+            changed = true;
+        }
+        auto make = [&](int index) {
+            if (m_strips.count(index))
+                return;
+            float y = std::max<float>(bounds.y(), index * stripHeight), end = std::min<float>(bounds.maxY(), (index + 1) * stripHeight);
+            m_strips[index] = recordRegion(FloatRect(left, y, right - left, end - y));
+            changed = true;
+        };
+        for (int i = first; i <= last; ++i)
+            make(i);
+        // rows the picture had and a change took out: they are shown now and must not turn blank
+        for (int i = std::max(had_top, top); i <= std::min(had_bottom, bottom); ++i)
+            make(i);
+        auto& pass = recordingPass();
+        int above = first, below = last;
+        while (m_strips.count(above - 1))
+            --above;
+        while (m_strips.count(below + 1))
+            ++below;
+        while (above > top || below < bottom) {
+            if (MonotonicTime::now() >= pass.until) {
+                pass.incomplete = true;
+                break;
+            }
+            if (up ? above > top : below >= bottom)
+                make(--above);
+            else
+                make(++below);
+            while (m_strips.count(above - 1))
+                --above;
+            while (m_strips.count(below + 1))
+                ++below;
+        }
+        std::erase_if(m_strips, [&](auto& strip) { return strip.first < above || strip.first > below; });
+        FloatRect coverage(left, std::max<float>(bounds.y(), above * stripHeight), right - left, 0);
+        coverage.setHeight(std::min<float>(bounds.maxY(), (below + 1) * stripHeight) - coverage.y());
+        if (!changed && coverage == m_coverage)
+            return;
+        SkPictureRecorder recorder;
+        SkRTreeFactory boxes;
+        auto* canvas = recorder.beginRecording(SkRect::MakeXYWH(coverage.x(), coverage.y(), coverage.width(), coverage.height()), &boxes);
+        for (auto& strip : m_strips) {
+            canvas->save();
+            canvas->clipRect(SkRect::MakeXYWH(left, strip.first * stripHeight, right - left, stripHeight), false);
+            canvas->drawPicture(strip.second);
+            canvas->restore();
+        }
+        m_picture = recorder.finishRecordingAsPicture();
+        recorded(coverage);
+    }
+
     Yozora::RecordedLayer record(const FloatRect& visible)
     {
         Yozora::RecordedLayer result;
@@ -380,7 +535,10 @@ public:
                 wanted = bounds;
         }
         bool outside = !m_coverage.contains(wanted);
-        if ((drawsContent() || m_solid.isValid() || hasCanvasFrame()) && !wanted.isEmpty() && (m_damage.full || m_damage.count || outside || !m_picture)) {
+        bool draws = drawsContent() || m_solid.isValid() || hasCanvasFrame();
+        if (draws && !wanted.isEmpty() && wanted != bounds && bounds.height() > visible.height() / 2 && bounds.height() < 1e8f)
+            recordStrips(visible, bounds);
+        else if ((drawsContent() || m_solid.isValid() || hasCanvasFrame()) && !wanted.isEmpty() && (m_damage.full || m_damage.count || outside || !m_picture)) {
             // coverage follows the visible region, retaining offscreen commands is bounded by the viewport.
             // visible is one screen each side: half a screen more makes the next recording due after half a
             // screen of scrolling instead of 128 points, and each recording paints the whole region on the
@@ -388,42 +546,9 @@ public:
             // stays one screen and the extra half keeps it covered until the next recording
             wanted.inflate(FloatSize(128, visible.height() / 6 + 128));
             wanted.intersect(bounds);
-            SkPictureRecorder recorder;
-            SkRTreeFactory boxes;
-            auto* canvas = recorder.beginRecording(SkRect::MakeXYWH(wanted.x(), wanted.y(), wanted.width(), wanted.height()), &boxes);
-            if (m_solid.isValid()) {
-                SkPaint paint;
-                paint.setColor(static_cast<SkColor>(m_solid));
-                auto rect = contentsRect();
-                canvas->drawRect(SkRect::MakeXYWH(rect.x(), rect.y(), rect.width(), rect.height()), paint);
-            }
-#if ENABLE(WEBGL)
-            if (hasCanvasFrame()) {
-                // the rect is empty until the backing sets one for contents that are not clipped: the frame then fills the layer
-                auto rect = contentsRect().isEmpty() ? FloatRect(FloatPoint(), size()) : contentsRect();
-                canvas->drawImageRect(m_canvasDelegate->frame(), SkRect::MakeXYWH(rect.x(), rect.y(), rect.width(), rect.height()), SkSamplingOptions(SkFilterMode::kLinear));
-            }
-#endif
-            if (drawsContent()) {
-                GraphicsContextSkia context(*canvas, RenderingMode::Unaccelerated, RenderingPurpose::LayerBacking);
-                paintGraphicsLayerContents(context, wanted, { GraphicsLayerPaintBehavior::ForceSynchronousImageDecode });
-            }
-            // a stand for hosts that record much faster than a phone: YOZORA_RECORD_DELAY_MS_PER_1000 is the
-            // time a recording takes per thousand points of height. zero outside the tests
-            static const long delayPerThousand = [] {
-                const char* text = std::getenv("YOZORA_RECORD_DELAY_MS_PER_1000");
-                long parsed = text ? std::atol(text) : 0;
-                return parsed < 0 ? 0 : (parsed > 2000 ? 2000 : parsed);
-            }();
-            if (delayPerThousand)
-                usleep(static_cast<useconds_t>(delayPerThousand * wanted.height()));
-            m_picture = recorder.finishRecordingAsPicture();
-            m_coverage = wanted;
-            ++m_version;
-            m_changes.push_back({ m_version, m_damage });
-            if (m_changes.size() > 8)
-                m_changes.erase(m_changes.begin());
-            m_damage = { };
+            m_strips.clear();
+            m_picture = recordRegion(wanted);
+            recorded(wanted);
         }
         traceBounds(visible, viaZero, viaOrigin);
         result.version = m_version;
@@ -495,6 +620,9 @@ private:
 #endif
     FloatRect m_coverage;
     sk_sp<SkPicture> m_picture;
+    static constexpr int stripHeight = 256;
+    std::map<int, sk_sp<SkPicture>> m_strips;
+    FloatRect m_stripBounds;
     std::vector<Yozora::RecordedLayer::Change> m_changes;
 };
 
@@ -590,6 +718,12 @@ std::shared_ptr<Yozora::Scene> yozoraRecordScene(GraphicsLayer* root, LocalFrame
     scene->scroll_y = view.scrollPosition().y();
     if (!root)
         return scene;
+    auto& pass = recordingPass();
+    if (pass.scroll_y != scene->scroll_y)
+        pass.direction = scene->scroll_y > pass.scroll_y ? 1 : -1;
+    pass.scroll_y = scene->scroll_y;
+    pass.incomplete = false;
+    pass.until = MonotonicTime::now() + 40_ms;
     FloatRect viewport(0, -static_cast<float>(height), width, height * 3);
     recordLayers(*root, viewport, *scene);
     auto* render = view.renderView();

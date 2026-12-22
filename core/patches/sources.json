@@ -780,5 +780,72 @@
       "before": "212620036b5cca8868ec5365c7e8e8e7f5c0ed591ebf6bd77992fddec8aa8d48",
       "after": "116a940657003a8beeed100369b0dad12c7bb0ab6035ff3fb6f87d6419824754"
     }
+  ],
+  "webkit-classic": [
+    {
+      "path": "Source/bmalloc/bmalloc/BPlatform.h",
+      "before": "770eba3b35c529ffcd710efec436b08727a4eba4b76dcb94d343518ad0cccc92",
+      "after": "3104a17a4552327a2b6424342ddcf7ce95d4a64c12e678487d4f6354cdb0c55f"
+    },
+    {
+      "path": "Source/WTF/wtf/PlatformUse.h",
+      "before": "a0825636227b8b4ceb94a37847913cfba6a98704184f1af9d731ea2a627559af",
+      "after": "7c8a953a5f7593940c11bff2c4c740ea4562986b7a066a128e965057a5c1b53b"
+    },
+    {
+      "path": "Source/bmalloc/mimalloc/mimalloc/include/mimalloc/prim.h",
+      "before": "8cd6039a16578b2a0f1a10aa3f5655d1523c16b782cdced4dc0aeceb968ee2e3",
+      "after": "0506652e016027b8fbe900f6c2f49b21ffccc9732e866dc369109a5f2082d9a4"
+    },
+    {
+      "path": "Source/bmalloc/mimalloc/mimalloc/include/mimalloc/internal.h",
+      "before": "76c539614defd59f4ef47a2772115103947686cf3c60201aee22ad23ebb54fbb",
+      "after": "8fb8ebc851ac349893f358fef1190a34001e6be7194cbcc343903465f54d770a"
+    },
+    {
+      "path": "Source/bmalloc/mimalloc/mimalloc/src/init.c",
+      "before": "6ca201e66cd8a6253aa7a49a02ce4e2a78dbb784590b6c981f0a86797e2d1a14",
+      "after": "7933ab6b2af69dc72ded45522e236e573da232504168dd762737c29ee4ad0400"
+    },
+    {
+      "path": "Source/bmalloc/mimalloc/mimalloc/src/threadlocal.c",
+      "before": "45b14df16dee692ed0515e0da61bf477d23fe503da9eaf3b438ef62202f5877f",
+      "after": "8a0bbfa6d66d00928abd7b691250974470a3cc121937861e95c3f2caab132bcb"
+    },
+    {
+      "path": "Source/bmalloc/mimalloc/mimalloc/src/options.c",
+      "before": "66923db208586382f61bb1d2af6aafc0d953e8a05ce1df9a1a523a69c433d72d",
+      "after": "af916ef59a64e883d60babb3a83113cc0cef0c66f03122aabf801ef7b0d77390"
+    },
+    {
+      "path": "CMakeLists.txt",
+      "before": "6261cdbed79a26d31a1a4c04811eadddc69dbccb4d0770db63f6c348375890a4",
+      "after": "3f00e7c28abe224df25321e761e94ff9d3b1aa24f776f1d91dfd1bfdd1cf6c18"
+    },
+    {
+      "path": "Source/WebCore/dom/ScriptElement.cpp",
+      "before": "97b100f96ede667c415034bfd08b9174d2899bf54431ea53245a0eeaf9a1f037",
+      "after": "72177fc7a75f6c55f15638ddb0c89fffb736b928365a221a2cd7350b8fc3dcdb"
+    },
+    {
+      "path": "Source/bmalloc/bmalloc/Environment.cpp",
+      "before": "fb71d82b529b97705921e1fc640d18c1d1eddcdef8f02bad652513a08680554f",
+      "after": "dec8d98659ba6888e0d5082ac93ae40586a082f8e47a2716a310484520c87562"
+    },
+    {
+      "path": "Source/WebCore/platform/graphics/skia/FontCustomPlatformDataSkia.cpp",
+      "before": "b1d5cb99a1f1a3126fedc76f2a1ed9b7f6b0df1a48609dca79bc2e0e1799b50e",
+      "after": "81d24fcbc2c1c1679423140326d060d85ff75af6b0ea5ce2bf1efa5cbe5ef49c"
+    },
+    {
+      "path": "Source/WebCore/dom/Document.cpp",
+      "before": "2efa1288ebb5dfda1faa457b6d9eda96a81161ec88857fc9902ae059a2e9d444",
+      "after": "e19239bfa7039c6be4fb65bbcab6aeab98d21b0397d3c9aa755f7d56c322c795"
+    },
+    {
+      "path": "Source/WebCore/loader/EmptyFrameLoaderClient.h",
+      "before": "3aa8e08d8db1613608e39ef52389fdeedad43282294dd107b98a6712429482b2",
+      "after": "157b962d25042b9008121166635534ba9b00742a88889cc04524e9b77a955776"
+    }
   ]
 }

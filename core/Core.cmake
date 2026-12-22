@@ -4,6 +4,7 @@ function(yozora_add_core)
         "${yozora_root}/core/core/yozora_core.cpp"
         "${yozora_root}/core/core/YozoraCoreThread.cpp"
         "${yozora_root}/core/core/YozoraRaster.cpp"
+        "${yozora_root}/core/core/YozoraSurfacePool.cpp"
         "${yozora_root}/core/core/yozora_scene_animation.c"
         "${yozora_root}/core/core/YozoraPageClient.cpp"
         "${yozora_root}/core/core/YozoraGamepad.cpp"
@@ -22,9 +23,11 @@ function(yozora_add_core)
         "${yozora_root}/core/core/YozoraNotifications.cpp"
         "${yozora_root}/core/core/YozoraSites.cpp"
         "${yozora_root}/core/core/YozoraAdblock.cpp"
+        "${yozora_root}/core/core/YozoraScriptLimits.cpp"
         "${yozora_root}/core/core/YozoraTranslate.cpp"
         "${yozora_root}/core/core/YozoraPageTools.cpp"
         "${yozora_root}/core/core/YozoraUserscripts.cpp"
+        "${yozora_root}/core/yozora_font_unpack.c"
         "${yozora_root}/core/yozora_types.c"
         "${yozora_root}/core/yozora_navigation.c"
         "${yozora_root}/core/yozora_store.c"
@@ -53,6 +56,7 @@ function(yozora_add_core)
         "${yozora_root}/core/yozora_keys.c"
         "${yozora_root}/core/yozora_motion.c"
         "${yozora_root}/core/yozora_zoom.c" "${yozora_root}/core/yozora_debug.c" "${yozora_root}/core/yozora_translate.c" "${yozora_root}/core/yozora_transfer.c" "${yozora_root}/core/yozora_color.c" "${yozora_root}/core/yozora_render_plan.c" "${yozora_root}/core/yozora_signin.c")
+    set_source_files_properties("${yozora_root}/core/yozora_font_unpack.c" PROPERTIES INCLUDE_DIRECTORIES "${FREETYPE_INCLUDE_DIR_ft2build}")
     if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
         target_include_directories(YozoraCore PRIVATE "${yozora_root}/core/darwin")
         target_compile_definitions(YozoraCore PRIVATE $<$<COMPILE_LANGUAGE:C>:YOZORA_DARWIN=1>)

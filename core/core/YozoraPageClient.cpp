@@ -13,6 +13,7 @@
 #include "YozoraStorage.h"
 #include "YozoraWebSocketChannel.h"
 #include "YozoraAdblock.h"
+#include "YozoraScriptLimits.h"
 #include "YozoraCacheStorage.h"
 #include "CacheStorageProvider.h"
 #include "UserContentController.h"
@@ -28,6 +29,8 @@
 #include <JavaScriptCore/APICast.h>
 #endif
 #include "AuthenticationChallenge.h"
+#include "BackForwardClient.h"
+#include "BackForwardController.h"
 #include "AuthenticationClient.h"
 #include "CookieJar.h"
 #include "DOMWrapperWorld.h"
@@ -57,6 +60,8 @@
 #include "FrameLoaderTypes.h"
 #include "WindowFeatures.h"
 #include "FrameTree.h"
+#include "HistoryController.h"
+#include "HistoryItem.h"
 #include "ExceptionOr.h"
 #include "HTMLFrameOwnerElement.h"
 #include "HTMLVideoElement.h"
@@ -388,6 +393,135 @@ private:
     yozora_core& m_core;
 };
 
+// the back and forward list as the page sees it. the list itself is yozora_navigation, here are the entries the open document made itself, by
+// history.pushState or a link to a place on the page: going to one of them is an event for the page and no load. an entry of another document
+// is a stand-in with the address only, going to it is left to core_go
+class YozoraBackForwardClient final : public BackForwardClient {
+public:
+    explicit YozoraBackForwardClient(yozora_core& core)
+        : m_core(core) { }
+
+    void documentCommitted(HistoryItem* item)
+    {
+        m_items.clear();
+        m_others.clear();
+        m_current = 0;
+        if (item)
+            m_items.append(*item);
+    }
+    bool isOwn(const HistoryItem& item) const { return find(item) != notFound; }
+    // the way to another document's entry
+    bool goToOther(HistoryItem& item)
+    {
+        for (auto& [index, other] : m_others) {
+            if (other.ptr() == &item)
+                return core_history_leave(m_core, static_cast<int>(index) - static_cast<int>(place()));
+        }
+        return false;
+    }
+    RefPtr<HistoryItem> own(int offset) const
+    {
+        int64_t index = static_cast<int64_t>(m_current) + offset;
+        return index >= 0 && index < static_cast<int64_t>(m_items.size()) ? RefPtr { m_items[index].ptr() } : nullptr;
+    }
+    // entries that a page added without a touch are skipped on the way back, otherwise a page could keep the person
+    int backOffset() const
+    {
+        if (m_items.isEmpty() || !m_items[m_current]->wasCreatedByJSWithoutUserInteraction())
+            return -1;
+        size_t index = m_current;
+        while (index && m_items[index]->wasCreatedByJSWithoutUserInteraction())
+            --index;
+        int offset = static_cast<int>(index) - 1 - static_cast<int>(m_current);
+        return static_cast<int>(place()) + offset < 0 ? -1 : offset;
+    }
+
+private:
+    void addItem(Ref<HistoryItem>&& item) final
+    {
+        // the first entry of a document comes with its commit
+        if (m_items.isEmpty() || m_items[m_current]->documentSequenceNumber() != item->documentSequenceNumber())
+            return;
+        if (yozora_navigation_push(m_core.navigation, item->urlString().utf8().data(), static_cast<int64_t>(WallTime::now().secondsSinceEpoch().milliseconds())) != YOZORA_OK)
+            return;
+        m_items.shrink(m_current + 1);
+        m_items.append(WTF::move(item));
+        m_current = m_items.size() - 1;
+        // the list drops its oldest entry when it is full
+        while (m_current > place()) {
+            m_items.removeAt(0);
+            --m_current;
+        }
+        m_others.clear();
+        core_history_changed(m_core);
+    }
+    void setChildItem(BackForwardFrameItemIdentifier, Ref<HistoryItem>&&) final { }
+    void goToItem(HistoryItem& item) final
+    {
+        size_t index = find(item);
+        if (index == notFound || index == m_current)
+            return;
+        if (yozora_navigation_step(m_core.navigation, static_cast<int>(index) - static_cast<int>(m_current)) != YOZORA_OK)
+            return;
+        m_current = index;
+        core_history_changed(m_core);
+    }
+    Vector<Ref<HistoryItem>> allItems(FrameIdentifier) final { return m_items; }
+    RefPtr<HistoryItem> itemAtIndex(int offset, FrameIdentifier) final
+    {
+        if (auto item = own(offset))
+            return item;
+        int64_t index = static_cast<int64_t>(place()) + offset;
+        if (!offset || index < 0)
+            return nullptr;
+        const char* url = yozora_navigation_entry(m_core.navigation, static_cast<uint32_t>(index));
+        if (!url)
+            return nullptr;
+        for (auto& [known, other] : m_others) {
+            if (known == index)
+                return other.ptr();
+        }
+        m_others.append({ static_cast<uint32_t>(index), HistoryItem::create(m_core.page->historyItemClient(), String::fromUTF8(url)) });
+        return m_others.last().second.ptr();
+    }
+    unsigned backListCount() const final { return place(); }
+    unsigned forwardListCount() const final
+    {
+        unsigned count = 0;
+        while (yozora_navigation_entry(m_core.navigation, place() + 1 + count))
+            ++count;
+        return count;
+    }
+    bool containsItem(const HistoryItem& item) const final
+    {
+        return isOwn(item) || m_others.containsIf([&](auto& other) { return other.second.ptr() == &item; });
+    }
+    void close() final { documentCommitted(nullptr); }
+
+    size_t find(const HistoryItem& item) const
+    {
+        return m_items.findIf([&](auto& own) { return own.ptr() == &item; });
+    }
+    uint32_t place() const { return yozora_navigation_current(m_core.navigation); }
+
+    yozora_core& m_core;
+    Vector<Ref<HistoryItem>> m_items;
+    size_t m_current { 0 };
+    Vector<std::pair<uint32_t, Ref<HistoryItem>>> m_others;
+};
+
+int core_history_back_offset(yozora_core& core) { return core.own_history->backOffset(); }
+
+bool core_history_go_own(yozora_core& core, int offset)
+{
+    RefPtr item = offset ? core.own_history->own(offset) : nullptr;
+    RefPtr frame = core.page->localMainFrame();
+    if (!item || !frame)
+        return false;
+    core.page->goToItem(*frame, *item, FrameLoadType::IndexedBackForward, ShouldTreatAsContinuingLoad::No);
+    return true;
+}
+
 class YozoraFrameLoaderClient final : public EmptyFrameLoaderClient {
 public:
     YozoraFrameLoaderClient(LocalFrame& frame, FrameLoader& loader, yozora_core& core)
@@ -502,6 +636,7 @@ public:
         if (!m_frame.isMainFrame())
             return;
         m_core.blocked_on_page = 0;
+        YozoraScriptLimits::reset(m_core);
         if (RefPtr loader = m_frame.loader().provisionalDocumentLoader())
             core_nav_started(m_core, loader->url());
         yozora_core_message(m_core, "Загрузка…");
@@ -513,6 +648,18 @@ public:
         if (RefPtr loader = m_frame.loader().provisionalDocumentLoader())
             core_nav_redirected(m_core, m_frame, loader->url());
     }
+    // only the main frame has entries, the pages of the frames inside it come and go without one
+    RefPtr<HistoryItem> createHistoryItemTree(bool clip, BackForwardItemIdentifier identifier) const final
+    {
+        return m_frame.isMainFrame() ? m_frame.loader().history().createItemTree(m_frame, clip, identifier) : nullptr;
+    }
+    ShouldGoToHistoryItem shouldGoToHistoryItem(HistoryItem& item, IsSameDocumentNavigation) const final
+    {
+        if (m_core.own_history->isOwn(item))
+            return ShouldGoToHistoryItem::Yes;
+        m_core.own_history->goToOther(item);
+        return ShouldGoToHistoryItem::No;
+    }
     // fragment links and the history api change the address without a load
     void dispatchDidChangeLocationWithinPage() final { updateAddress(); }
     void dispatchDidPushStateWithinPage() final { updateAddress(); }
@@ -523,6 +670,7 @@ public:
         if (m_frame.isMainFrame()) {
             if (auto* document = m_frame.document()) {
                 core_nav_committed(m_core, document->url());
+                m_core.own_history->documentCommitted(m_frame.loader().history().currentItem());
                 if (RefPtr page = m_frame.page())
                     YozoraAdblock::documentCommitted(*page, document->url());
             }
@@ -575,6 +723,13 @@ public:
     void startDownload(const ResourceRequest& request, const String& suggestedName, FromDownloadAttribute) final { beginDownload(request, suggestedName); }
     void convertMainResourceLoadToDownload(DocumentLoader*, const ResourceRequest& request, const ResourceResponse& response) final
     {
+        if (m_core.handoff) {
+            core_nav_downloaded(m_core);
+            pthread_mutex_lock(&m_core.lock);
+            m_core.shared.handoff_url = response.url().string().utf8().data();
+            pthread_mutex_unlock(&m_core.lock);
+            return;
+        }
         beginDownload(request, response.suggestedFilename());
         core_nav_downloaded(m_core);
     }
@@ -613,8 +768,12 @@ private:
     {
         if (!m_frame.isMainFrame())
             return;
-        if (auto* document = m_frame.document())
+        if (auto* document = m_frame.document()) {
             m_core.url = document->url().string().utf8();
+            const char* entry = yozora_navigation_entry(m_core.navigation, yozora_navigation_current(m_core.navigation));
+            if (entry && strcmp(entry, m_core.url.data()) && yozora_navigation_rename(m_core.navigation, m_core.url.data()) == YOZORA_OK)
+                core_history_changed(m_core);
+        }
     }
     void fail(const ResourceError& error)
     {
@@ -707,6 +866,9 @@ private:
 PageConfiguration yozora_page_configuration(yozora_core& core)
 {
     auto configuration = pageConfigurationWithEmptyClients(PageIdentifier::generate(), PAL::SessionID::defaultSessionID());
+    Ref history = adoptRef(*new YozoraBackForwardClient(core));
+    core.own_history = history.ptr();
+    configuration.backForwardClient = WTF::move(history);
     configuration.socketProvider = adoptRef(*new YozoraSocketProvider);
     configuration.cryptoClient = makeUniqueRef<YozoraCryptoClient>();
     // the provider of the default configuration rejects every call, the engine of YozoraCacheStorage.cpp answers

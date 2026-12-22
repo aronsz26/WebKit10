@@ -44,6 +44,15 @@ unsigned yozora_raster_budget_mb(unsigned memory_mb);
 /* the surface pool and ganesh scratch resources share one raster budget across pages */
 void yozora_metal_budget(size_t raster_bytes, size_t *surface_bytes, size_t *scratch_bytes);
 
+/* what a page may bring as script. script_kb: the largest single one. page_kb: all of them together. seconds: how long one may run without a pause.
+   a script of 100 KB is about what a library such as jQuery has, the bundles of web apps have a megabyte and more */
+typedef struct {
+    unsigned script_kb;
+    unsigned page_kb;
+    unsigned seconds;
+} yozora_script_limits;
+void yozora_script_limits_for(unsigned memory_mb, yozora_script_limits *out);
+
 /* the threads that paint tiles in all, the one that owns the pass included: 1 on a single core, 2 on two or three, 3 on four or five, 4 from six cores
    (the phones of the A11 and later have six). 0 cores count as one */
 unsigned yozora_raster_threads_for(unsigned cores);

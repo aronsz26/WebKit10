@@ -1,3 +1,7 @@
+# cmake includes this after every project() call, mimalloc has one of its own
+if (NOT PROJECT_NAME STREQUAL "WebKit")
+    return()
+endif ()
 include("${CMAKE_CURRENT_LIST_DIR}/Probe.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/WebCoreProbe.cmake")
 

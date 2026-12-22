@@ -214,6 +214,11 @@ sk_sp<SkTypeface> matchYozoraFont(SkFontMgr& manager, const char* family, const 
         }
         return nullptr;
     }
+    // without a serif face the sans one is taken: the first family of the catalog is the color font, whose digits are empty
+    for (auto* name : sans) {
+        if (auto face = exact_family(manager, name, style))
+            return face;
+    }
     return manager.legacyMakeTypeface(nullptr, style);
 }
 

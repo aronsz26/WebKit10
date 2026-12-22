@@ -7,6 +7,7 @@
 #include "../yozora_address.h"
 #include "../yozora_signin.h"
 #include "YozoraSites.h"
+#include "YozoraScriptLimits.h"
 #include "YozoraStorage.h"
 #include "YozoraBytecodeCache.h"
 #include "YozoraPrivateSession.h"
@@ -98,6 +99,10 @@
 #endif
 #include <unistd.h>
 
+namespace WebCore {
+extern Seconds (*yozoraStyleDelay)(Document&);
+}
+
 using namespace WebCore;
 using namespace WTF::StringLiterals;
 
@@ -177,6 +182,27 @@ static yozora_memory_limits memory_limits()
     yozora_memory_limits limits;
     yozora_memory_limits_for(device.memory_mb, &limits);
     return limits;
+}
+
+// the 32-bit phones of ios 5 and 6: up to 1 GB and two cores
+static bool small_phone()
+{
+    static const bool small = [] {
+        yozora_device device;
+        yozora_device_info(&device);
+        return device.memory_mb < 1700;
+    }();
+    return small;
+}
+
+// the next pass brings the style up to date anyway, the timer of the document is for a page no pass is due for
+static Seconds style_delay(Document& document)
+{
+    RefPtr page = document.page();
+    auto* core = page ? yozora_core_for_page(page.get()) : nullptr;
+    if (!core || core->state != YOZORA_LOAD_LOADING || !core->next_loading_pass)
+        return 0_s;
+    return std::max(0_s, core->next_loading_pass - MonotonicTime::now()) + 50_ms;
 }
 
 static unsigned device_cores()
@@ -324,13 +350,19 @@ static bool initialize_process(const char* fonts, const char* roots, char* error
     auto limits = memory_limits();
     initialize_javascript_on_core();
     WTF::initializeMainThread();
-    // the termination exception that ends a script is created together with the watchdog, which has no time limit here
+    // the termination exception that ends a script is created together with the watchdog
     {
         Ref vm = commonVM();
         JSC::JSLockHolder lock(vm.get());
         vm->ensureWatchdog();
         script_vm = vm.ptr();
     }
+    YozoraScriptLimits::installTimeLimit();
+    if (small_phone())
+        yozoraStyleDelay = style_delay;
+    // the page itself is drawn 30 times a second there, scrolling is the work of the interface and keeps the rate of the screen
+    if (small_phone())
+        YozoraCoreThread::setTickInterval(33333);
     YozoraCoreThread::attachRunLoop();
     // phones with 512 MB share the smaller cache budget, their live DOM and script heaps need the remaining memory
     size_t bytecode_pending = limits.bytecode_pending_mb;
@@ -343,6 +375,11 @@ static bool initialize_process(const char* fonts, const char* roots, char* error
     MemoryCache::singleton().setCapacities(0, cache_mb * 1024 * 1024 / 2, cache_mb * 1024 * 1024);
     SkGraphics::SetFontCacheLimit(static_cast<size_t>(limits.font_cache_kb) * 1024);
     CurlContext::singleton().sslHandle().setCACertPath(String::fromUTF8(roots));
+#if CPU(ARM)
+    // a 32-bit phone has no AES in hardware: ChaCha20 first, then AES with the short key. a server that decides itself is not affected. for TLS 1.3 the
+    // order stands in the build of OpenSSL, scripts/build_web_deps.py
+    CurlContext::singleton().sslHandle().setCipherList("DEFAULT:+AES:+AES256:+DHE:+kRSA"_s);
+#endif
     yozora_translate_set_roots(roots);
     yozora_media_install();
     ready = true;
@@ -393,6 +430,12 @@ static Vector<yozora_core*>& live_cores()
 bool yozora_core_is_live(yozora_core* core)
 {
     return live_cores().contains(core);
+}
+
+void yozora_for_each_core(const std::function<void(yozora_core&)>& visit)
+{
+    for (auto* core : live_cores())
+        visit(*core);
 }
 
 static bool core_thread_tick();
@@ -456,7 +499,7 @@ static yozora_core* core_create(const char* fonts, const char* roots, char* erro
 #endif
 #if ENABLE(OFFSCREEN_CANVAS)
     // the canvas of a page can hand its drawing to an OffscreenCanvas on the page thread, WebCore keeps the preference off by default
-    settings.setOffscreenCanvasEnabled(true);
+    settings.setOffscreenCanvasEnabled(!small_phone());
 #endif
 #if ENABLE(MEDIA_SOURCE)
     // YozoraMediaSource.cpp turns what a page appends into the HLS stream of the system player, WebCore keeps
@@ -470,7 +513,7 @@ static yozora_core* core_create(const char* fonts, const char* roots, char* erro
     settings.setCacheAPIEnabled(true);
     // YozoraNotifications.cpp is the client: permission is asked once per site and what a page shows reaches
     // the interface
-    settings.setNotificationsEnabled(true);
+    settings.setNotificationsEnabled(!small_phone());
     // YozoraGeolocation.cpp is the client, without one getCurrentPosition from google maps reaches a null
     // controller and aborts the core thread
     settings.setGeolocationAPIEnabled(true);
@@ -490,7 +533,10 @@ static yozora_core* core_create(const char* fonts, const char* roots, char* erro
     // WebCore timers run it and the loader already fetches a prefetched resource through the same path as any
     // other. preconnect stays off, the loader strategy has no connection to warm and answers it with an error
     settings.setRequestIdleCallbackEnabled(true);
-    settings.setLinkPrefetchEnabled(true);
+    // on a slow phone what the next page may need is fetched when it is needed
+    settings.setLinkPrefetchEnabled(!small_phone());
+    // it matches every link of the page again after each script and maps memory for each match. krone.at spent 10 s on it
+    settings.setSpeculationRulesPrefetchEnabled(!small_phone());
     // a page may ask for the full screen player, the chrome client answers for videos and for the containers that hold one
     settings.setFullScreenEnabled(true);
     // video plays inside the page, sound needs a tap and only a muted video starts alone. the stream is
@@ -714,8 +760,8 @@ static void core_destroy(yozora_core* core)
     delete core;
 }
 
-// no script is ended on a timer. only leaving a page that holds the core thread (new address, back, reload,
-// stop, closing the tab) ends it: the request would wait behind the script for ever and a blocked call would
+// leaving a page that holds the core thread (new address, back, reload, stop, closing the tab) ends its
+// script before the time limit of YozoraScriptLimits.cpp does: the request would wait behind the script for ever and a blocked call would
 // hold the interface until the system ends the app
 static void free_stuck_script()
 {
@@ -801,6 +847,7 @@ static void refresh_history_flags(yozora_core& core)
         return;
     core.can_go_back = snapshot.can_go_back;
     core.can_go_forward = snapshot.can_go_forward;
+    ++core.history_serial;
 }
 
 enum class LoadKind { Navigate, Reload, History };
@@ -945,17 +992,46 @@ extern "C" int yozora_core_load(yozora_core* core, const char* input, char* erro
     return 1;
 }
 
-static void core_traverse(yozora_core& core, int direction)
+void core_history_changed(yozora_core& core)
+{
+    refresh_history_flags(core);
+}
+
+static void core_go(yozora_core& core, int offset)
 {
     auto acknowledge = makeScopeExit([&] { load_started(core); });
-    core.page->localMainFrame()->loader().stopAllLoaders();
-    yozora_status status = yozora_navigation_traverse(core.navigation, direction, &core.token);
-    if (status != YOZORA_OK)
+    auto& loader = core.page->localMainFrame()->loader();
+    if (offset == -1)
+        offset = core_history_back_offset(core);
+    // an entry the open page made itself is no load. a load that was on its way to another page ends
+    bool leaving = loader.provisionalDocumentLoader();
+    if (leaving)
+        loader.stopAllLoaders();
+    if (core_history_go_own(core, offset)) {
+        if (leaving && core.state == YOZORA_LOAD_LOADING) {
+            core.state = YOZORA_LOAD_COMPLETE;
+            core.progress = 0;
+        }
+        return;
+    }
+    loader.stopAllLoaders();
+    if (yozora_navigation_go(core.navigation, offset, &core.token) != YOZORA_OK)
         return;
     yozora_navigation_snapshot snapshot;
     if (yozora_navigation_read(core.navigation, &snapshot) != YOZORA_OK)
         return;
-    start_load(core, snapshot.pending_url, LoadKind::History);
+    start_load(core, snapshot.pending_url, offset ? LoadKind::History : LoadKind::Navigate);
+}
+
+// a script of the page asked for another document's entry, it ends before the load begins
+bool core_history_leave(yozora_core& core, int offset)
+{
+    mark_loading(core);
+    YozoraCoreThread::post([core = &core, offset] {
+        if (live_cores().contains(core))
+            core_go(*core, offset);
+    });
+    return true;
 }
 
 // the answer is what the last published state allowed, the core thread checks it again
@@ -970,12 +1046,86 @@ static int traverse(yozora_core* core, int direction)
         return 0;
     free_stuck_script();
     mark_loading(*core);
-    YozoraCoreThread::post([core, direction] { core_traverse(*core, direction); });
+    YozoraCoreThread::post([core, direction] { core_go(*core, direction); });
     return 1;
 }
 
 extern "C" int yozora_core_back(yozora_core* core) { return traverse(core, -1); }
 extern "C" int yozora_core_forward(yozora_core* core) { return traverse(core, 1); }
+
+extern "C" void yozora_core_seed_history(yozora_core* core, const char* const* urls, int count, int current)
+{
+    if (!core || !urls || count <= 0 || current < 0 || current >= count)
+        return;
+    std::vector<std::string> list(urls, urls + count);
+    YozoraCoreThread::post([core, list = std::move(list), current] {
+        std::vector<const char*> texts;
+        for (auto& text : list)
+            texts.push_back(text.c_str());
+        yozora_status status = yozora_navigation_seed(core->navigation, texts.data(), texts.size(), current);
+        if (status != YOZORA_OK)
+            yozora_log(YOZORA_LOG_WARN, "nav", "the saved list was not taken: %s", yozora_status_string(status));
+        refresh_history_flags(*core);
+    });
+}
+
+extern "C" int yozora_core_go(yozora_core* core, int offset)
+{
+    if (!core)
+        return 0;
+    free_stuck_script();
+    mark_loading(*core);
+    YozoraCoreThread::post([core, offset] { core_go(*core, offset); });
+    return 1;
+}
+
+extern "C" unsigned yozora_core_history_serial(yozora_core* core)
+{
+    if (!core)
+        return 0;
+    pthread_mutex_lock(&core->lock);
+    unsigned serial = core->shared.history_serial;
+    pthread_mutex_unlock(&core->lock);
+    return serial;
+}
+
+extern "C" int yozora_core_history(yozora_core* core, char* out, size_t capacity, int* current)
+{
+    if (!core || !out || !current)
+        return 0;
+    int count = 0;
+    pthread_mutex_lock(&core->lock);
+    *current = core->shared.history_current;
+    for (auto& url : core->shared.history) {
+        if (url.size() + 1 > capacity)
+            break;
+        std::memcpy(out, url.c_str(), url.size() + 1);
+        out += url.size() + 1;
+        capacity -= url.size() + 1;
+        ++count;
+    }
+    pthread_mutex_unlock(&core->lock);
+    return count;
+}
+
+extern "C" void yozora_core_set_handoff(yozora_core* core, int enabled)
+{
+    if (core)
+        YozoraCoreThread::post([core, enabled] { core->handoff = enabled; });
+}
+
+extern "C" int yozora_core_take_handoff(yozora_core* core, char* url, size_t capacity)
+{
+    if (!core || !url || !capacity)
+        return 0;
+    pthread_mutex_lock(&core->lock);
+    bool found = !core->shared.handoff_url.empty() && core->shared.handoff_url.size() < capacity;
+    if (found)
+        std::memcpy(url, core->shared.handoff_url.c_str(), core->shared.handoff_url.size() + 1);
+    core->shared.handoff_url.clear();
+    pthread_mutex_unlock(&core->lock);
+    return found ? 1 : 0;
+}
 
 extern "C" int yozora_core_reload(yozora_core* core)
 {
@@ -1101,6 +1251,8 @@ void core_nav_finished(yozora_core& core)
     core.state = YOZORA_LOAD_COMPLETE;
     core.progress = 1;
     core.dirty = true;
+    YozoraScriptLimits::fillPictures(core);
+    YozoraScriptLimits::noteEmptyPage(core);
     // late requests of a finished page, such as a script's fetch, are ordinary ones
     setYozoraHistoryLoad(*core.page, false);
     if (yozora_navigation_finish(core.navigation, core.token) != YOZORA_OK)
@@ -1320,6 +1472,27 @@ static void publish_selection(yozora_core& core)
 }
 
 // layout and display-list recording stay on WebCore, raster work never holds this thread
+// the page moved and nothing in it changed: the raster holds the same pictures and places the layers for the new position itself
+static bool onlyScrolled(const Yozora::Scene& before, const Yozora::Scene& after)
+{
+    if (before.scale != after.scale || before.width != after.width || before.height != after.height || before.page_zoom != after.page_zoom
+        || before.layers.size() != after.layers.size() || !before.error.empty() || !after.error.empty())
+        return false;
+    float delta = after.scroll_y - before.scroll_y;
+    for (size_t i = 0; i < after.layers.size(); ++i) {
+        const auto& old = before.layers[i];
+        const auto& now = after.layers[i];
+        if (old.version != now.version || old.animations.size() != now.animations.size()
+            || !Yozora::sameLayerState(Yozora::scrolledLayerState(old.state, delta), now.state))
+            return false;
+        for (size_t j = 0; j < now.animations.size(); ++j) {
+            if (old.animations[j].state.id != now.animations[j].state.id)
+                return false;
+        }
+    }
+    return true;
+}
+
 static bool tick_core(yozora_core& core)
 {
     auto error = core.raster->error();
@@ -1328,6 +1501,15 @@ static bool tick_core(yozora_core& core)
     if (!core.rendering && !core.dirty && !core.media_dirty)
         return false;
     auto began = MonotonicTime::now();
+    // a page that arrives is styled and laid out anew for each pass, which took more than half of the time the page needed.
+    // the passes get a quarter of it, so the first ones come at once and those of a large page seldom
+    bool sparing = small_phone() && core.state == YOZORA_LOAD_LOADING;
+    if (sparing && began < core.next_loading_pass)
+        return false;
+    auto spare = makeScopeExit([&core, sparing, began] {
+        auto end = MonotonicTime::now();
+        core.next_loading_pass = sparing ? end + std::min<Seconds>((end - began) * 3, 1_s) : MonotonicTime();
+    });
     if (core.rendering) {
         core.rendering = false;
         core.page->updateRendering();
@@ -1368,7 +1550,14 @@ static bool tick_core(yozora_core& core)
             }
         }
     }
-    core.dirty = false;
+    // the rows around the screen are not all recorded: this pass hands over what there is and another follows at once
+    core.dirty = yozoraRecordingIncomplete();
+    if (core.dirty)
+        YozoraCoreThread::hurry();
+    if (changed && core.recorded_scene && core.raster->error().empty() && onlyScrolled(*core.recorded_scene, *scene)) {
+        core.raster->follow(scene->scroll_y, scene->scroll_revision);
+        return true;
+    }
     if (changed) {
         core.recorded_scene = scene;
         core.raster->submit(WTF::move(scene));
@@ -1409,6 +1598,17 @@ static void publish_state(yozora_core& core)
     shared.secure = core.secure;
     shared.can_go_back = core.can_go_back;
     shared.can_go_forward = core.can_go_forward;
+    if (core.published_history != core.history_serial) {
+        core.published_history = core.history_serial;
+        shared.history.clear();
+        yozora_navigation_snapshot snapshot;
+        if (yozora_navigation_read(core.navigation, &snapshot) == YOZORA_OK) {
+            shared.history_current = snapshot.current_index;
+            for (uint32_t i = 0; i < snapshot.entry_count; ++i)
+                shared.history.push_back(yozora_navigation_entry(core.navigation, i));
+        }
+        shared.history_serial = core.history_serial;
+    }
     shared.url = core.url.data() ? core.url.data() : "";
     shared.title = core.title.data() ? core.title.data() : "";
     shared.status = core.status;
@@ -1449,6 +1649,7 @@ static void apply_scroll_request(yozora_core& core)
     position.setY(std::clamp(target, view->minimumScrollPosition().y(), view->maximumScrollPosition().y()));
     view->setScrollPosition(position);
     core.applied_scroll_revision = revision;
+    core.next_loading_pass = { };
     core.rendering = true;
 }
 
@@ -1593,6 +1794,7 @@ extern "C" int yozora_core_scroll(yozora_core* core, int delta_y)
     pthread_mutex_unlock(&core->lock);
     if (moved) {
         core->raster->scroll(target, revision);
+        YozoraCoreThread::pageMoves();
         YozoraCoreThread::wake();
     }
     return moved;
@@ -2222,6 +2424,7 @@ extern "C" void yozora_core_tap(yozora_core* core, int x, int y)
         RefPtr document = frame->document();
         IntPoint point(x, document_y - frame->view()->scrollPosition().y());
         core->rendering = true;
+        core->next_loading_pass = { };
         bool startPrevented = send_touch(*frame, PlatformEvent::Type::TouchStart, PlatformTouchPoint::TouchPressed, point);
         if (!frame->view() || frame->document() != document.get())
             return;
@@ -2265,6 +2468,7 @@ extern "C" void yozora_core_touch(yozora_core* core, int phase, int x, int y)
         if (prevented && phase < 2)
             core->shared.touch_claimed = true;
         pthread_mutex_unlock(&core->lock);
+        core->next_loading_pass = { };
         core->rendering = true;
     });
 }
@@ -2548,6 +2752,7 @@ extern "C" int yozora_set_site_data(const char* directory, char* error, size_t c
     YozoraSites::setFile(YOZORA_SITE_NOTIFICATIONS, base + "/notifications.txt");
     YozoraSites::setFile(YOZORA_SITE_GEOLOCATION, base + "/geolocation.txt");
     YozoraSites::setFile(YOZORA_SITE_ADBLOCK_PAUSED, base + "/adblock-sites.txt");
+    YozoraSites::setFile(YOZORA_SITE_LARGE_SCRIPTS, base + "/script-sites.txt");
     return 1;
 }
 

@@ -11,6 +11,7 @@
 #include "YozoraCookies.h"
 #include "YozoraHttpCache.h"
 #include "YozoraAdblock.h"
+#include "YozoraScriptLimits.h"
 #include "yozora_debug.h"
 #include "YozoraCoreInternal.h"
 #include "YozoraCoreThread.h"
@@ -36,6 +37,7 @@
 #include "SecurityOrigin.h"
 #include "SharedBuffer.h"
 #include "SubresourceLoader.h"
+#include "Timer.h"
 #include <cstdio>
 #include <cstdlib>
 #include <wtf/Deque.h>
@@ -257,9 +259,9 @@ public:
 
 class YozoraNetworkJob final : public RefCounted<YozoraNetworkJob>, public CurlRequestClient {
 public:
-    static Ref<YozoraNetworkJob> create(ResourceLoader& loader, bool capture_metrics, YozoraJobScheduler& scheduler)
+    static Ref<YozoraNetworkJob> create(ResourceLoader& loader, bool script, bool capture_metrics, YozoraJobScheduler& scheduler)
     {
-        return adoptRef(*new YozoraNetworkJob(loader, capture_metrics, scheduler));
+        return adoptRef(*new YozoraNetworkJob(loader, script, capture_metrics, scheduler));
     }
     void ref() const final { RefCounted::ref(); }
     void deref() const final { RefCounted::deref(); }
@@ -302,6 +304,14 @@ public:
             return;
         if (!m_started)
             m_started = WTF::MonotonicTime::now();
+        if (m_script && m_loader->frame() && YozoraScriptLimits::refusedBefore(m_loader->frame()->page(), m_loader->url())) {
+            // later, the page is still in the call that asked
+            RunLoop::currentSingleton().dispatch([job = Ref { *this }] {
+                if (job->m_loader)
+                    job->fail(load_error(job->m_loader->url(), 12, "The script is too large for this phone"_s));
+            });
+            return;
+        }
         if (!m_cache_checked) {
             m_cache_checked = true;
             if (check_cache())
@@ -312,6 +322,8 @@ public:
     void detach()
     {
         m_loader = nullptr;
+        m_gather_timer.stop();
+        m_gathered.clear();
         m_stale.reset();
         m_store.reset();
         if (auto request = std::exchange(m_request, nullptr)) {
@@ -335,8 +347,9 @@ private:
         Vector<uint8_t> body;
     };
 
-    YozoraNetworkJob(ResourceLoader& loader, bool capture_metrics, YozoraJobScheduler& scheduler)
+    YozoraNetworkJob(ResourceLoader& loader, bool script, bool capture_metrics, YozoraJobScheduler& scheduler)
         : m_loader(loader)
+        , m_script(script)
         , m_scheduler(scheduler)
         , m_deferred(loader.defersLoading())
         , m_capture_metrics(capture_metrics)
@@ -441,6 +454,8 @@ private:
     {
         Ref protectedThis { *this };
         RefPtr loader = m_loader;
+        if (skip_large_script(cached.body.size()))
+            return;
         // servePendingRequests calls start() on every job, this one already has its answer
         m_replaying = true;
         auto response = YozoraHttpCache::makeResponse(loader->url(), cached, not_modified);
@@ -455,6 +470,7 @@ private:
                 m_received = body.size();
                 if (!body.isEmpty())
                     loader->didReceiveData(SharedBuffer::create(WTF::move(body)), m_received, DataPayloadBytes);
+                count_script();
                 if (!loader->reachedTerminalState())
                     loader->didFinishLoading(NetworkLoadMetrics::emptyMetrics());
                 detach();
@@ -464,6 +480,35 @@ private:
             else
                 resume();
         });
+    }
+    // a script over the limits ends its load as blocked, the page gets the error event it knows from content blockers
+    bool skip_large_script(size_t bytes)
+    {
+        RefPtr loader = m_loader;
+        if (!m_script || !loader || loader->reachedTerminalState())
+            return false;
+        RefPtr page = loader->frame() ? loader->frame()->page() : nullptr;
+        // scripts load side by side: what one is known to bring counts from now on, not only once it is here
+        size_t more = bytes > m_counted ? bytes - m_counted : 0;
+        if (!more)
+            return false;
+        if (!YozoraScriptLimits::refuses(page.get(), loader->request().firstPartyForCookies(), bytes, m_counted, loader->url())) {
+            YozoraScriptLimits::took(page.get(), more);
+            m_counted = bytes;
+            return false;
+        }
+        YozoraScriptLimits::gaveBack(page.get(), m_counted);
+        m_counted = 0;
+        YozoraScriptLimits::skipped(page.get(), loader->url(), bytes);
+        fail(load_error(loader->url(), 12, "The script is too large for this phone"_s));
+        return true;
+    }
+    void count_script()
+    {
+        if (!m_script || !m_loader || !m_loader->frame())
+            return;
+        YozoraScriptLimits::took(m_loader->frame()->page(), m_received > m_counted ? m_received - m_counted : 0);
+        YozoraScriptLimits::ran(m_loader->frame()->page(), m_loader->url(), m_received);
     }
     void fail(const ResourceError& error)
     {
@@ -646,6 +691,9 @@ private:
         }
         if (parsed.httpStatusCode() == 407)
             return fail(load_error(loader->url(), 5, "Proxy authentication is not available"_s));
+        // the announced length is the one on the wire, a packed script is larger still
+        if (parsed.expectedContentLength() > 0 && skip_large_script(static_cast<size_t>(parsed.expectedContentLength())))
+            return;
         loader->didReceiveResponse(WTF::move(parsed), [this, protectedThis, request = Ref { request }] {
             auto resume = [request] { request->completeDidReceiveResponse(); };
             if (m_deferred)
@@ -662,6 +710,8 @@ private:
             return;
         m_received += data->size();
         yozora_traffic_add(data->size(), 0);
+        if (skip_large_script(m_received))
+            return;
         if (m_store) {
             // the body is decoded here, so the cache limit applies to what is kept, not to what was announced
             if (m_store->body.size() + data->size() > YOZORA_HTTPCACHE_BODY_CAP)
@@ -669,11 +719,30 @@ private:
             else
                 m_store->body.append(data->span());
         }
+        // WebKit copies the list of all pieces with each new one. a large picture came in thousands of small ones, and heise.de
+        // spent three quarters of its time there. the first piece goes on at once, later ones together or after a moment
+        m_gathered.append(data->span());
+        if (!m_handed || m_gathered.size() >= std::clamp<size_t>(m_handed / 2, 16 * 1024, 512 * 1024))
+            hand_over();
+        else if (!m_gather_timer.isActive())
+            m_gather_timer.startOneShot(100_ms);
+    }
+    void hand_over()
+    {
+        m_gather_timer.stop();
+        RefPtr loader = m_loader;
+        if (m_gathered.isEmpty() || !loader || loader->reachedTerminalState())
+            return;
+        Ref protectedThis { *this };
+        auto data = SharedBuffer::create(std::exchange(m_gathered, { }));
+        m_handed += data->size();
         loader->didReceiveData(data, data->size(), DataPayloadBytes);
     }
     void curlDidComplete(CurlRequest& request, NetworkLoadMetrics&& metrics) final
     {
         Ref protectedThis { *this };
+        if (m_request.get() == &request)
+            hand_over();
         RefPtr loader = m_loader;
         if (loader && std::getenv("YOZORA_LOG_REQUESTS")) {
             auto time = [&](WTF::MonotonicTime value) { return value ? (value - m_started).milliseconds() : -1.0; };
@@ -692,16 +761,30 @@ private:
                 log_cache("stored", loader->url());
                 YozoraHttpCache::store(loader->url().stringWithoutFragmentIdentifier(), WTF::move(entry));
             }
+            count_script();
             loader->didFinishLoading(metrics);
         }
         detach();
     }
     void curlDidFailWithError(CurlRequest& request, ResourceError&& error, CertificateInfo&&) final
     {
+        Ref protectedThis { *this };
+        if (m_request.get() == &request)
+            hand_over();
         if (m_request.get() == &request)
             fail(error);
     }
     RefPtr<ResourceLoader> m_loader;
+    // what came in since the loader last got something, and how much it has
+    Vector<uint8_t> m_gathered;
+    size_t m_handed { 0 };
+    Timer m_gather_timer { [this] {
+        if (m_deferred)
+            m_gather_timer.startOneShot(100_ms);
+        else
+            hand_over();
+    } };
+    bool m_script { false };
     YozoraJobScheduler& m_scheduler;
     RefPtr<CurlRequest> m_request;
     Function<void()> m_responseCompletion;
@@ -709,6 +792,7 @@ private:
     std::optional<CachedResponse> m_stale;
     std::optional<StoreState> m_store;
     size_t m_received { 0 };
+    size_t m_counted { 0 };
     unsigned long long m_sentCounted { 0 };
     unsigned m_redirects { 0 };
     // what the user typed for this load, sent with the request again; refused means the server said no to it
@@ -764,7 +848,7 @@ public:
                     retained->didFail(load_error(retained->url(), 6, "Too many resource requests"_s));
                     return;
                 }
-                Ref job = YozoraNetworkJob::create(*retained, m_captureMetrics, *this);
+                Ref job = YozoraNetworkJob::create(*retained, filter_type == YOZORA_FILTER_SCRIPT, m_captureMetrics, *this);
                 m_jobs.add(retained.get(), job.copyRef());
                 m_pending.append(WTF::move(job));
                 startPending();

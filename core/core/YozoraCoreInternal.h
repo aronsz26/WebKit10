@@ -28,6 +28,8 @@
 #include <memory>
 
 // everything below the core thread comment is touched on that thread only, the shared block is guarded by the lock
+class YozoraBackForwardClient;
+
 struct yozora_core {
     yozora_core() { pthread_mutex_init(&lock, nullptr); }
     ~yozora_core() { pthread_mutex_destroy(&lock); }
@@ -44,6 +46,15 @@ struct yozora_core {
     WTF::String hiding_css;
     // requests the ad blocker stopped since the main frame began to load, read by the interface
     std::atomic<unsigned> blocked_on_page { 0 };
+    // what the scripts of the page have in bytes so far, and those that were left out. see YozoraScriptLimits.cpp
+    size_t script_bytes { 0 };
+    // the addresses of scripts that were left out, a page that asks again gets its answer without the network
+    HashSet<String> refused_scripts;
+    bool filling_pictures { false };
+    std::atomic<bool> empty_page { false };
+    // while the page loads on a slow phone no pass draws before this. a touch or a scroll clears it
+    MonotonicTime next_loading_pass;
+    std::atomic<unsigned> skipped_scripts { 0 };
     RefPtr<WebCore::Page> page;
     // answers to the page for the position of the device, see YozoraGeolocation.cpp. the page lets go of it when it is destroyed
     RefPtr<WebCore::GeolocationClient> geolocation_client;
@@ -83,6 +94,8 @@ struct yozora_core {
     int viewport_zoom_percent { 100 };
     WTF::String zoom_host;
     yozora_navigation* navigation { nullptr };
+    // the entries of that list that the open document made itself, owned by the page
+    YozoraBackForwardClient* own_history { nullptr };
     uint64_t token { 0 };
     // the core already began the navigation for the load that is about to start
     bool begun { false };
@@ -96,6 +109,10 @@ struct yozora_core {
     bool secure { false };
     bool can_go_back { false };
     bool can_go_forward { false };
+    // counts the changes of the list, the interface compares it with the one it copied last
+    unsigned history_serial { 0 };
+    unsigned published_history { 0 };
+    bool handoff { false };
     bool visit_ready { false };
     yozora_record visit { };
     float scale { 1 };
@@ -132,6 +149,10 @@ struct yozora_core {
         bool secure { false };
         bool can_go_back { false };
         bool can_go_forward { false };
+        unsigned history_serial { 0 };
+        int history_current { 0 };
+        std::vector<std::string> history;
+        std::string handoff_url;
         std::string url;
         std::string title;
         std::string status;
@@ -214,6 +235,7 @@ class ResourceRequest;
 void yozora_core_console(yozora_core&, const std::string&);
 // core thread only: the core has not been destroyed
 bool yozora_core_is_live(yozora_core*);
+void yozora_for_each_core(const std::function<void(yozora_core&)>&);
 // the roots the translation requests are verified with, the same file the page loads use
 void yozora_translate_set_roots(const char*);
 // core thread only: gives media elements the player of the interface, once for the process
@@ -265,6 +287,11 @@ void core_nav_started(yozora_core&, const WTF::URL&);
 // navigation was taken: dropped for a scheme of another app, held in decision for a universal link
 bool core_offer_external(yozora_core&, const WebCore::NavigationAction&, const WebCore::ResourceRequest&, bool main_frame, WTF::CompletionHandler<void(WebCore::PolicyAction)>& decision);
 void core_nav_redirected(yozora_core&, WebCore::LocalFrame&, const WTF::URL&);
+// the entries the open document made itself, YozoraPageClient.cpp
+int core_history_back_offset(yozora_core&);
+bool core_history_go_own(yozora_core&, int offset);
+bool core_history_leave(yozora_core&, int offset);
+void core_history_changed(yozora_core&);
 void core_nav_committed(yozora_core&, const WTF::URL&);
 void core_nav_finished(yozora_core&);
 void core_viewport_changed(yozora_core&, float width);

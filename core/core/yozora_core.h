@@ -133,6 +133,17 @@ int yozora_core_load(yozora_core *core, const char *url, char *error, size_t cap
 int yozora_core_back(yozora_core *core);
 int yozora_core_forward(yozora_core *core);
 int yozora_core_reload(yozora_core *core);
+/* the back and forward list for an interface that keeps its own, Safari does. seed fills the list of a new core with the addresses of a saved
+   tab, http and https only, and loads nothing. go loads the entry that many places away, 0 loads the current one from the net. history copies
+   the addresses, each ended by a zero byte, and returns how many there are; serial changes when the list or the place in it does */
+void yozora_core_seed_history(yozora_core *core, const char *const *urls, int count, int current);
+int yozora_core_go(yozora_core *core, int offset);
+unsigned yozora_core_history_serial(yozora_core *core);
+int yozora_core_history(yozora_core *core, char *out, size_t capacity, int *current);
+/* a load of the page itself that is no page is not kept as a file but left to the interface, for one that can show a PDF or knows an
+   installer. take_handoff gives its address, 0 when there is none */
+void yozora_core_set_handoff(yozora_core *core, int enabled);
+int yozora_core_take_handoff(yozora_core *core, char *url, size_t capacity);
 void yozora_core_stop(yozora_core *core);
 /* size in points, the surface holds width * scale pixels, lowered if a side would pass 2048. a surface that
    cannot be allocated ends in the failed state with a message */
@@ -357,6 +368,16 @@ unsigned long long yozora_blocked_requests(void);
 /* requests stopped on the page this core shows, counted from the start of its last load */
 unsigned yozora_core_blocked_on_page(yozora_core *core);
 
+/* scripts over the limits of the phone (yozora_script_limits_for) are not loaded and a script that runs too long is ended. enabled lets
+   all of them run, a site can be allowed by itself. a change counts for what loads next */
+void yozora_set_large_scripts(int enabled);
+void yozora_large_scripts_set_site(const char *host, int allow);
+int yozora_large_scripts_site(const char *host);
+/* scripts left out on the page this core shows, counted from the start of its last load */
+unsigned yozora_core_skipped_scripts(yozora_core *core);
+/* the page has loaded, large scripts were left out and nothing is on it */
+int yozora_core_empty_page(yozora_core *core);
+
 /* the user's rules for the blocker in adblock plus syntax (yozora_filter.h), on top of the shipped ones, each
    call replaces the set before. the report counts lines taken, skipped, unsupported and refused, it may be
    NULL */
@@ -515,7 +536,9 @@ typedef enum {
     YOZORA_SITE_GEOLOCATION = 0,
     YOZORA_SITE_NOTIFICATIONS = 1,
     /* the sites where the ad blocker is paused: "allowed" of an entry is 1 */
-    YOZORA_SITE_ADBLOCK_PAUSED = 2
+    YOZORA_SITE_ADBLOCK_PAUSED = 2,
+    /* the sites whose large scripts run */
+    YOZORA_SITE_LARGE_SCRIPTS = 3
 } yozora_site_kind;
 size_t yozora_site_count(yozora_site_kind kind);
 /* the index-th site, newest decision first: its key into key of capacity bytes and whether it is allowed. 0

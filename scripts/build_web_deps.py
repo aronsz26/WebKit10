@@ -33,6 +33,39 @@ def mend_ios32_armcap(directory, generated):
     print(f"yozora: gave {mended} generated assembly files their OPENSSL_armcap_P pointer", flush=True)
 
 
+def mend_openssl_armv7_speed(source):
+    """gcm128.c picks the NEON code of GHASH in an #elif behind PMULL_CAPABLE, which is always defined on ARM: a 32-bit cpu without the crypto extensions
+    ends with the table code, 166 of the 360 samples of the network thread on an iPhone 4S. and those cpus have no AES either, ChaCha20 costs them a
+    fraction, so it is offered first there"""
+    path = source / "crypto/modes/gcm128.c"
+    text = path.read_text()
+    old = "    }\n#elif defined(NEON_CAPABLE)\n    if (NEON_CAPABLE) {"
+    new = "    }\n#endif\n#ifdef NEON_CAPABLE\n    if (!(PMULL_CAPABLE) && NEON_CAPABLE) {"
+    if new not in text:
+        if text.count(old) != 1:
+            raise RuntimeError("gcm128.c changed, look at the choice of the GHASH code again")
+        path.write_text(text.replace(old, new))
+    path = source / "include/openssl/ssl.h.in"
+    text = path.read_text()
+    mark = "/* yozora: no AES in hardware */"
+    if mark not in text:
+        found = re.search(r'#define TLS_DEFAULT_CIPHERSUITES "TLS_AES_256_GCM_SHA384:"', text)
+        if not found:
+            raise RuntimeError("ssl.h.in changed, look at the order of the cipher suites again")
+        first = ('#if defined(__arm__) && !defined(__aarch64__) ' + mark + '\n#define TLS_DEFAULT_CIPHERSUITES "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384"\n#else\n')
+        end = text.index("\n#endif", found.start())
+        path.write_text(text[:found.start()] + first + text[found.start():end] + "\n#endif" + text[end:])
+    # the function says the same as the macro and is the one that is asked
+    path = source / "ssl/ssl_ciph.c"
+    text = path.read_text()
+    if mark not in text:
+        found = re.search(r'    return "TLS_AES_256_GCM_SHA384:"', text)
+        if not found:
+            raise RuntimeError("ssl_ciph.c changed, look at the order of the cipher suites again")
+        path.write_text(text[:found.start()] + '#if defined(__arm__) && !defined(__aarch64__) ' + mark + '\n    return "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384";\n#endif\n'
+                        + text[found.start():])
+
+
 def mend_ios_thread_local(path):
     """libjxl keeps a little-cms context per thread in a function static thread_local, and clang refuses thread_local for ios before 8 (armv7 builds for 5.0
     and arm64 for 7.0). the context goes under a pthread key instead, and is deleted when its thread ends"""
@@ -98,7 +131,7 @@ def build(mode):
     only = {name for name in os.environ.get("YOZORA_WEB_DEPS_ONLY", "").split(",") if name}
     if arches and (mode == "host" or not set(arches) <= {"armv7", "arm64"}):
         raise RuntimeError("YOZORA_WEB_DEPS_ARCHES takes armv7 and arm64 in the ios mode")
-    partial = bool(arches or only)
+    partial = bool(only)
 
     def wanted(name):
         return not only or name in only
@@ -115,7 +148,7 @@ def build(mode):
         if not (icu / "lib/libicuuc.a").is_file():
             raise RuntimeError(f"missing {icu}, build core-deps first")
         env.update({"YOZORA_CORE_" + key: value for key, value in tools.items()})
-        env.update(YOZORA_SLICE=arch, YOZORA_SLICE_MIN="5.0" if arch == "armv7" else "7.0",
+        env.update(YOZORA_SLICE=arch, YOZORA_SLICE_MIN="6.0" if arch == "armv7" else "7.0",
                    YOZORA_SLICE_SDK=str(sdk), YOZORA_SLICE_DEPS=str(deps / arch))
         env["PKG_CONFIG_PATH"] = ""
         env["PKG_CONFIG_LIBDIR"] = os.pathsep.join(str(p / "lib/pkgconfig") for p in (prefix, icu))
@@ -249,6 +282,7 @@ def build(mode):
             # iOS 5 has no libatomic entry points for OpenSSL's generic 64-bit atomics
             options += ["-DBROKEN_CLANG_ATOMICS"]
         if wanted("openssl"):
+            mend_openssl_armv7_speed(sources["openssl"])
             run(["perl", sources["openssl"] / "Configure", *options], directory, openssl_env)
             if asm and arch == "armv7":
                 # the files of the ios32 flavour are made first and mended before they are assembled
@@ -285,7 +319,7 @@ def build(mode):
         if not partial:
             (prefix / "yozora-inputs.json").write_text(json.dumps(identity, indent=2) + "\n")
         print(f"yozora: installed {arch} web dependencies in {prefix}", flush=True)
-    if partial:
+    if partial or arches:
         return
     if mode == "ios":
         universal = builds / "universal"

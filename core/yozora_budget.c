@@ -48,6 +48,17 @@ void yozora_memory_limits_for(unsigned memory_mb, yozora_memory_limits *out)
     }
 }
 
+void yozora_script_limits_for(unsigned memory_mb, yozora_script_limits *out)
+{
+    /* the 4S (512 MB, two cores at 800 MHz), the iPhone 5 (1 GB, two at 1.3 GHz), and what is faster than both */
+    static const yozora_script_limits slow = { 160, 600, 6 };
+    static const yozora_script_limits medium = { 320, 1200, 6 };
+    static const yozora_script_limits fast = { 2048, 8192, 10 };
+    if (!out)
+        return;
+    *out = memory_mb < 900 ? slow : memory_mb < 1700 ? medium : fast;
+}
+
 unsigned yozora_raster_threads_for(unsigned cores)
 {
     if (cores >= 6)

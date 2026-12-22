@@ -34,6 +34,27 @@ inline bool sameLayerState(const yozora_scene_layer& a, const yozora_scene_layer
         && std::equal(a.sticky.offsets, a.sticky.offsets + 4, b.sticky.offsets);
 }
 
+// where a layer stands once the page moved by delta: what the raster and the interface work out by themselves, so a scene that differs from the
+// last one by nothing else needs no new pass
+inline yozora_scene_layer scrolledLayerState(yozora_scene_layer layer, float delta)
+{
+    if (layer.scroll_id == 1) {
+        layer.y -= delta;
+        layer.scroll_y += delta;
+    }
+    if (layer.fixed)
+        layer.y += delta;
+    if (layer.sticky.scroll_id == 1) {
+        float x, y;
+        yozora_sticky_delta(&layer.sticky, 0, delta, &x, &y);
+        layer.x += x;
+        layer.y += y;
+        layer.sticky.viewport[1] += delta;
+        layer.sticky.scroll_y += delta;
+    }
+    return layer;
+}
+
 struct RecordedLayer {
     struct Animation {
         yozora_scene_animation state { };
@@ -74,6 +95,8 @@ class LocalFrameView;
 class GraphicsLayerFactory;
 GraphicsLayerFactory& yozoraGraphicsLayerFactory();
 void yozoraPurgeScene(GraphicsLayer*);
+// the last yozoraRecordScene ran out of time before the rows around the screen were recorded
+bool yozoraRecordingIncomplete();
 std::shared_ptr<Yozora::Scene> yozoraRecordScene(GraphicsLayer*, LocalFrameView&, unsigned width, unsigned height, float scale, uint64_t generation);
 // the id that a layer has in the scene (Yozora::RecordedLayer state.id), 0 for no layer
 uint64_t yozoraGraphicsLayerId(GraphicsLayer*);

@@ -20,7 +20,8 @@ namespace YozoraCoreThread {
 
 namespace {
 
-constexpr int64_t tickIntervalUs = 16667;
+constexpr int64_t movingIntervalUs = 83333;
+constexpr int64_t movingHoldUs = 120000;
 constexpr int64_t idleIntervalUs = 100000;
 constexpr size_t stackBytes = 8 * 1024 * 1024;
 
@@ -42,6 +43,9 @@ struct State {
     // core thread only
     std::unique_ptr<WTF::RunLoop::Timer> tickTimer;
     std::atomic<bool> tickQueued { false };
+    int64_t intervalUs { 16667 };
+    std::atomic<int64_t> lastMoveUs { 0 };
+    bool hurry { false };
     int64_t nextTickUs { 0 };
     int64_t scheduledTickUs { 0 };
 };
@@ -131,10 +135,18 @@ void tickAndReschedule()
 {
     auto& s = state();
     s.scheduledTickUs = 0;
-    s.nextTickUs = yozora_frame_deadline(monotonicMicroseconds(), s.nextTickUs, tickIntervalUs);
+    s.nextTickUs = yozora_frame_deadline(monotonicMicroseconds(), s.nextTickUs, s.intervalUs);
     bool busy = runTick();
     auto now = monotonicMicroseconds();
-    s.nextTickUs = yozora_frame_deadline(now, s.nextTickUs, tickIntervalUs);
+    // a slow phone only: with the short interval of a fast one a pass costs little and scroll events stay smooth
+    bool moving = s.intervalUs > 16667 && now - s.lastMoveUs.load() < movingHoldUs;
+    if (s.hurry) {
+        s.hurry = false;
+        s.nextTickUs = now + 2000;
+        scheduleTick(s.nextTickUs);
+        return;
+    }
+    s.nextTickUs = moving ? now + movingIntervalUs : yozora_frame_deadline(now, s.nextTickUs, s.intervalUs);
     scheduleTick(busy ? s.nextTickUs : now + idleIntervalUs);
 }
 
@@ -257,6 +269,21 @@ void wake()
             requestTick();
         });
     }
+}
+
+void setTickInterval(int64_t microseconds)
+{
+    state().intervalUs = std::max<int64_t>(1000, microseconds);
+}
+
+void pageMoves()
+{
+    state().lastMoveUs = monotonicMicroseconds();
+}
+
+void hurry()
+{
+    state().hurry = true;
 }
 
 void setTick(bool (*tick)())

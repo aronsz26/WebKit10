@@ -1,0 +1,34 @@
+#pragma once
+
+#include "yozora_core.h"
+#include <wtf/URL.h>
+
+namespace WebCore {
+class Page;
+}
+
+// large scripts are left out: parsing a megabyte of script takes seconds on a phone of 2011 and the page cannot be touched meanwhile. a script is refused
+// by its own size and by what the page has already taken. the person can allow a site
+namespace YozoraScriptLimits {
+
+// core thread. true when a script of `bytes` (as far as they are known) must not run on the page, `counted` of them count against the page already
+bool refuses(WebCore::Page*, const WTF::URL& firstParty, size_t bytes, size_t counted = 0, const WTF::URL& script = { });
+// more of a script is known and counts against its page
+void took(WebCore::Page*, size_t bytes);
+void gaveBack(WebCore::Page*, size_t bytes);
+// a script has arrived whole, written to the log when YOZORA_SCRIPT_TRACE is set
+void ran(WebCore::Page*, const WTF::URL& script, size_t bytes);
+// the skipped script, for the count in the menu and the log
+void skipped(WebCore::Page*, const WTF::URL& script, size_t bytes);
+// the page asks once more for a script it did not get. google does every second
+bool refusedBefore(WebCore::Page*, const WTF::URL& script);
+// the main frame began to load something else
+void reset(yozora_core&);
+// the page has loaded: puts in the pictures a skipped script would have loaded
+void fillPictures(yozora_core&);
+// ends a script that keeps the page for longer than the time limit. once, after the vm exists
+void installTimeLimit();
+// the page has loaded: looks a moment later whether anything is on it, for yozora_core_empty_page
+void noteEmptyPage(yozora_core&);
+
+}
