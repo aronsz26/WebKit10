@@ -220,6 +220,9 @@ public:
     {
         m_paused = false;
         m_ended = false;
+        // the end of the seek starts it
+        if (m_mse && m_seekPromise)
+            return;
         send(YOZORA_MEDIA_PLAY, m_rate);
     }
 
@@ -411,6 +414,9 @@ public:
             }
             break;
         case YOZORA_MEDIA_PLAYING:
+            m_systemPlaying = true;
+            if (settling())
+                break;
             m_ended = false;
             m_playing = true;
             m_timeStamp = MonotonicTime::now();
@@ -421,6 +427,9 @@ public:
             player->rateChanged();
             break;
         case YOZORA_MEDIA_PAUSED:
+            m_systemPlaying = false;
+            if (settling())
+                break;
             freezeTime();
             if (!m_paused) {
                 m_paused = true;
@@ -428,6 +437,8 @@ public:
             }
             break;
         case YOZORA_MEDIA_TIME:
+            if (settling())
+                break;
             // the time of the stream starts at the first key frame of its epoch
             m_time = m_mse ? m_epochOrigin + value : value;
             m_timeStamp = MonotonicTime::now();
@@ -435,6 +446,11 @@ public:
             break;
         case YOZORA_MEDIA_SEEKED:
             if (m_mse) {
+                // an answer to the place before, the page already asked for another one
+                if (m_seekWaiting)
+                    break;
+                m_positionReached = true;
+                m_playing = m_systemPlaying;
                 // the seek of the page ends when the system player stands where the page asked: the stream may have begun earlier, at a key frame
                 m_time = m_positionTarget.toDouble();
                 m_timeStamp = MonotonicTime::now();
@@ -592,9 +608,11 @@ private:
         m_openedEpoch = epoch;
         m_epochOrigin = static_cast<double>(yozora_hls_origin(hls)) / 90000.0;
         yozora_log(YOZORA_LOG_INFO, "mse", "epoch %u goes to the interface as player %u: %u segments, starts at %.3f s", epoch, m_id, yozora_hls_segment_count(hls), m_epochOrigin);
-        m_positionSent = false;
         m_hasFrame = false;
         m_core->media_dirty = true;
+        m_positionSent = false;
+        m_positionReached = false;
+        m_systemPlaying = false;
     }
 
     // the system player is ready in the new stream: it goes to the page time, as far into the stream as that
@@ -619,11 +637,16 @@ private:
         m_time = target.time.toDouble();
         m_ended = false;
         m_seekPromise.emplace(PlatformMediaError::Cancelled);
-        protect(m_mediaSource)->waitForTarget(target)->whenSettled(RunLoop::currentSingleton(), [weakThis = WeakPtr { *this }](auto&& result) {
+        m_seekWaiting = true;
+        // the old place must not play on while the page loads the new one
+        send(YOZORA_MEDIA_PAUSE, 0);
+        protect(m_mediaSource)->waitForTarget(target)->whenSettled(RunLoop::currentSingleton(), [weakThis = WeakPtr { *this }, count = ++m_seekCount](auto&& result) {
             RefPtr protectedThis = weakThis.get();
-            if (!protectedThis)
+            // the cancelled wait of an older seek must not end the newer one
+            if (!protectedThis || count != protectedThis->m_seekCount)
                 return;
             if (!result) {
+                protectedThis->m_seekWaiting = false;
                 if (auto promise = std::exchange(protectedThis->m_seekPromise, std::nullopt))
                     promise->reject(result.error());
                 return;
@@ -631,9 +654,13 @@ private:
             const auto seekTime = *result;
             if (protectedThis->m_session)
                 protectedThis->m_session->seek(seekTime.toTimeScale(90000).timeValue());
-            protect(protectedThis->m_mediaSource)->reenqueueMediaForTime(seekTime)->whenSettled(RunLoop::currentSingleton(), [weakThis, seekTime](auto&& result) {
+            protectedThis->m_positionTarget = seekTime;
+            protect(protectedThis->m_mediaSource)->reenqueueMediaForTime(seekTime)->whenSettled(RunLoop::currentSingleton(), [weakThis, seekTime, count](auto&& result) {
                 RefPtr protectedThis = weakThis.get();
-                if (!protectedThis || !result)
+                if (!protectedThis || count != protectedThis->m_seekCount)
+                    return;
+                protectedThis->m_seekWaiting = false;
+                if (!result)
                     return;
                 protectedThis->m_lastSeekTarget.reset();
                 protectedThis->m_time = seekTime.toDouble();
@@ -693,6 +720,10 @@ private:
         m_progressed = false;
         m_buffered.clear();
         m_seekPromise.reset();
+        ++m_seekCount;
+        m_seekWaiting = false;
+        m_positionReached = false;
+        m_systemPlaying = false;
     }
 
     void send(yozora_media_command command, double value)
@@ -710,6 +741,9 @@ private:
     }
 
     void sendVolume() { send(YOZORA_MEDIA_VOLUME, m_volume); }
+
+    // the system player is not where the page wants it yet, its reports are about another place
+    bool settling() const { return m_mse && (m_seekPromise || !m_positionReached); }
 
     // the position stops being extrapolated from the last report
     void freezeTime()
@@ -798,6 +832,10 @@ private:
     unsigned m_openedEpoch { 0 };
     double m_epochOrigin { 0 };
     MediaTime m_positionTarget;
+    unsigned m_seekCount { 0 };
+    bool m_seekWaiting { false };
+    bool m_positionReached { false };
+    bool m_systemPlaying { false };
     bool m_positionSent { false };
     std::optional<SeekTarget> m_lastSeekTarget;
     RefPtr<RunLoop::DispatchTimer> m_pollTimer;

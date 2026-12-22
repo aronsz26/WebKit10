@@ -41,6 +41,8 @@ static NSUInteger YZSessionHolders;
     BOOL _displayEvents;
     BOOL _failed;
     NSUInteger _seekToken;
+    // a seek that came before the item was ready
+    double _pendingSeek;
     unsigned _streamID;
     unsigned _streamGeneration;
 }
@@ -68,6 +70,7 @@ static NSUInteger YZSessionHolders;
     _title = [[NSString stringWithUTF8String:request->title] copy];
     _rate = 1;
     _volume = 1;
+    _pendingSeek = -1;
     // a MediaSource of a page has no address: its stream is made by the core and served by the proxy from memory
     BOOL local = strncmp(request->url, "yozora-hls:", 11) == 0;
     NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:request->url]];
@@ -269,6 +272,12 @@ static NSUInteger YZSessionHolders;
     if (!isfinite(seconds))
         return;
     _ended = NO;
+    // ios 6 throws when the item is not ready yet
+    if (_item.status != AVPlayerItemStatusReadyToPlay) {
+        _pendingSeek = seconds;
+        return;
+    }
+    _pendingSeek = -1;
     NSUInteger token = ++_seekToken;
     YZMediaPlayer *player = self;
     [_player seekToTime:CMTimeMakeWithSeconds(MAX(seconds, 0), YZTimescale) completionHandler:^(BOOL finished) {
@@ -411,6 +420,8 @@ static NSUInteger YZSessionHolders;
     [self send:YOZORA_MEDIA_DURATION value:(isfinite(seconds) && seconds > 0) ? seconds : 0 extra:0];
     [self reportSize];
     [self applyVolume];
+    if (_pendingSeek >= 0)
+        [self seekTo:_pendingSeek];
     [self reportBuffer];
 }
 
