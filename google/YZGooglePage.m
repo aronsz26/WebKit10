@@ -466,13 +466,7 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     if (!_core || _loading || !_url)
         return;
     _dropped = YES;
-    int size = 64 * 1024;
-    NSMutableData *list = [NSMutableData dataWithLength:size];
-    int count = yozora_core_history(_core, [list mutableBytes], size, &_keptPlace);
-    NSMutableArray *kept = [NSMutableArray array];
-    const char *text = [list bytes], *end = text + size;
-    for (int i = 0; i < count && text < end; ++i, text += strlen(text) + 1)
-        [kept addObject:[NSString stringWithUTF8String:text]];
+    NSArray *kept = [self historyAt:&_keptPlace];
     [_kept release];
     _kept = [kept retain];
     [self destroyCore];
@@ -556,6 +550,8 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     if (error) {
         if ([delegate respondsToSelector:@selector(webView:didFailLoadWithError:)])
             [delegate webView:_web didFailLoadWithError:error];
+        // apple ends the progress after a failure too, the app takes its stop button back by it
+        [self showProgress:1];
     } else if ([delegate respondsToSelector:@selector(webViewDidFinishLoad:)])
         [delegate webViewDidFinishLoad:_web];
 }
@@ -1036,6 +1032,19 @@ static int YZErrorCode(yozora_page_error error) {
     _goingTo = -1;
 }
 
+// the addresses of the history, place is the one the page is at
+- (NSArray *)historyAt:(int *)place {
+    NSMutableData *list = [NSMutableData dataWithLength:64 * 1024];
+    int count = yozora_core_history(_core, [list mutableBytes], [list length], place);
+    NSMutableArray *found = [NSMutableArray array];
+    const char *text = [list bytes];
+    for (int i = 0; i < count; ++i, text += strlen(text) + 1) {
+        NSString *address = [NSString stringWithUTF8String:text];
+        [found addObject:address ? address : @""];
+    }
+    return found;
+}
+
 - (void)followState {
     int before = _state;
     _state = yozora_core_state(_core);
@@ -1072,13 +1081,28 @@ static int YZErrorCode(yozora_page_error error) {
         [self showProgress:yozora_core_progress(_core)];
         return;
     }
+    if (_state == YOZORA_LOAD_FAILED && before != YOZORA_LOAD_FAILED && !_pending) {
+        // a host that is not there fails before a frame has seen it load
+        [self startLoading];
+        // the page from before is still the one on the screen
+        int place = -1;
+        NSArray *list = [self historyAt:&place];
+        if (place >= 0 && place < (int)[list count]) {
+            [_url release];
+            _url = [[list objectAtIndex:place] copy];
+        }
+    }
     if (_loading && !_pending) {
         NSString *address = _agreed ? _agreed : _url;
         if (_stopping)
             [self finishWithError:YZError(NSURLErrorCancelled, address, nil)];
         else if (_state == YOZORA_LOAD_FAILED) {
             const char *status = yozora_core_status(_core);
-            [self finishWithError:YZError(YZErrorCode(yozora_core_page_error(_core)), address, YZTCore([NSString stringWithUTF8String:status ? status : ""]))];
+            NSString *reason = YZTCore([NSString stringWithUTF8String:status ? status : ""]);
+            [self finishWithError:YZError(YZErrorCode(yozora_core_page_error(_core)), address, reason)];
+            // the pages of the settings have an error page of their own, results and tabs say nothing at all
+            if (_core && _shown && [reason length] && [_web isKindOfClass:NSClassFromString(@"GMOWebView")])
+                [self tell:reason];
         } else
             [self finishWithError:nil];
     }
