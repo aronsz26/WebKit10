@@ -17,7 +17,9 @@ Safari on iOS 6 still runs Apple's engine from 2012. Many sites refuse to connec
 - Modern HTTPS, CSS and JavaScript in Safari
 - Tabs, back and forward, bookmarks, history, sharing, find on page, restoring tabs after a restart
 - Private Browsing: nothing of the page is written to disk
-- Pop-ups, select lists, long press menus, PDF and MP4 files
+- YouTube: search, playing, seeking and full screen
+- Sign-in pages of Google, GitHub, Microsoft, Facebook and others, and the checks of Cloudflare, hCaptcha and reCAPTCHA show up
+- Pop-ups, `alert()` and `confirm()`, select lists, long press menus, PDF and MP4 files
 - Smooth scrolling. The page is drawn on its own thread, so it keeps moving while scripts run
 
 ## Settings
@@ -25,7 +27,7 @@ Safari on iOS 6 still runs Apple's engine from 2012. Many sites refuse to connec
 **Settings > WebKit6**
 
 - **New Engine**: turn it off to get Apple's engine back. Applies the next time Safari starts.
-- **Large Scripts**: off by default. Very big JavaScript files are skipped because they make these phones slow and eat their memory. You can allow them for one site with the share button in Safari.
+- **Large Scripts**: off by default. Very big JavaScript files are skipped because they make these phones slow and eat their memory. YouTube, sign-in pages, chats and captchas may always load them. You can allow them for one more site with the share button in Safari.
 
 If Safari crashes three times right after starting, it goes back to Apple's engine by itself and tells you.
 
@@ -39,11 +41,13 @@ If Safari crashes three times right after starting, it goes back to Apple's engi
 ## Known limitations
 
 - Only Safari changes. Mail, the App Store and web views in other apps keep Apple's WebKit
-- Sites that need large scripts stay empty or show placeholders until you allow them, YouTube for example
-- Reader and JavaScript `alert()` / `confirm()` do not work
+- Sites that need large scripts stay empty or show placeholders until you allow them
+- Some sites are too big for these phones even then. Discord loads 21 MB of scripts and stays white, the Apple Account page gives up before it is ready
+- A YouTube video needs about 20 seconds to start on the 4S. YouTube players inside other sites are blocked
+- Reader does not work
 - "Clear Cookies and Data" in Apple's Safari settings does not clear the new engine. Its data is in `/private/var/lib/webkit6/data`
 - After a fast scroll the page can stay white for a moment
-- Not tested yet: landscape, file uploads, signing in to sites, long everyday use
+- Not tested yet: landscape, file uploads, chats behind a sign-in, long everyday use
 
 ## Installation
 
