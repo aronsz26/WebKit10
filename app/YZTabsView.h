@@ -50,6 +50,8 @@
 - (void)applyTheme;
 /* releases images the tab model discarded after a memory warning */
 - (void)refreshThumbnails;
+/* lets go of the cards of the grid while it is hidden, showTabs:selected: makes them again */
+- (void)releaseThumbnails;
 @end
 
 @protocol YZTabsViewDelegate <NSObject>

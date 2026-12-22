@@ -25,6 +25,7 @@ static NSString *const YZEconomyRasterKey = @"YZEconomyRaster";
 static NSString *const YZEconomyOnlyOnMobileKey = @"YZEconomyOnlyOnMobile";
 static NSString *const YZSaveHistoryKey = @"YZSaveHistory";
 static NSString *const YZJavascriptKey = @"YZJavascript";
+static NSString *const YZLargeScriptsKey = @"YZLargeScripts";
 static NSString *const YZBlockThirdPartyCookiesKey = @"YZBlockThirdPartyCookies";
 static NSString *const YZTextZoomKey = @"YZTextZoom";
 static NSString *const YZReduceMotionKey = @"YZReduceMotion";
@@ -295,13 +296,16 @@ static void YZStartWatchingNetwork(void) {
 + (BOOL)javascript { return [self boolForKey:YZJavascriptKey defaultValue:YES]; }
 + (void)setJavascript:(BOOL)enabled { [self storeBool:enabled forKey:YZJavascriptKey]; }
 
++ (BOOL)largeScripts { return [self boolForKey:YZLargeScriptsKey defaultValue:NO]; }
++ (void)setLargeScripts:(BOOL)enabled { [self storeBool:enabled forKey:YZLargeScriptsKey]; }
+
 + (BOOL)blockThirdPartyCookies { return [self boolForKey:YZBlockThirdPartyCookiesKey defaultValue:NO]; }
 + (void)setBlockThirdPartyCookies:(BOOL)enabled { [self storeBool:enabled forKey:YZBlockThirdPartyCookiesKey]; }
 
-// full animations until the person asks for fewer. the setting makes WebCore think the phone is in low power
+// fewer animations on the phones of ios 6, full ones on others until the person asks for fewer. the setting makes WebCore think the phone is in low power
 // mode (animation frames at 30 a second) and sends the reduced motion preference to every site
 + (BOOL)reduceMotion {
-    return [self boolForKey:YZReduceMotionKey defaultValue:NO];
+    return [self boolForKey:YZReduceMotionKey defaultValue:[[NSProcessInfo processInfo] physicalMemory] < 1700ULL * 1024 * 1024];
 }
 + (void)setReduceMotion:(BOOL)enabled { [self storeBool:enabled forKey:YZReduceMotionKey]; }
 
@@ -357,15 +361,21 @@ static void YZStartWatchingNetwork(void) {
     int index = yozora_tr_language_find([code UTF8String]);
     return index < 0 ? nil : [NSString stringWithUTF8String:yozora_tr_language_code((size_t)index)];
 }
+// german is read without a translation until the person says otherwise: the phone is often set to english and every german page
+// would come with the offer over a third of its small screen
++ (NSArray *)translateList:(NSString *)key {
+    NSArray *stored = [[NSUserDefaults standardUserDefaults] arrayForKey:key];
+    return stored || ![key isEqualToString:YZTranslateNeverKey] ? stored : [NSArray arrayWithObject:@"de"];
+}
 + (BOOL)translateList:(NSString *)key contains:(NSString *)code {
     NSString *base = [self translateBase:code];
-    return base && [[[NSUserDefaults standardUserDefaults] arrayForKey:key] containsObject:base];
+    return base && [[self translateList:key] containsObject:base];
 }
 + (void)translateList:(NSString *)key set:(BOOL)on code:(NSString *)code {
     NSString *base = [self translateBase:code];
     if (!base)
         return;
-    NSMutableArray *list = [NSMutableArray arrayWithArray:[[NSUserDefaults standardUserDefaults] arrayForKey:key]];
+    NSMutableArray *list = [NSMutableArray arrayWithArray:[self translateList:key]];
     if (on && ![list containsObject:base])
         [list addObject:base];
     else if (!on)
@@ -742,13 +752,14 @@ static NSString *YZAdblockRulesPath(void) {
     options.block_third_party_cookies = [self blockThirdPartyCookies] ? 1 : 0;
     options.reduce_motion = [self reduceMotion] ? 1 : 0;
     options.web_fonts = [self webFonts] ? 1 : 0;
-    // pages always get WebGL contexts, there is no setting for it
-    options.webgl = 1;
+    // no WebGL: the engine is built without it, a page of 3D models is nothing for these phones
+    options.webgl = 0;
     // links to other apps are always offered, there is no setting for it
     options.external_links = 1;
     // sites follow the dark themes of the browser when they have a dark design
     options.dark_appearance = ([self theme] != YZThemeLight || YZIncognito) ? 1 : 0;
     yozora_set_options(&options);
+    yozora_set_large_scripts([self largeScripts] ? 1 : 0);
     yozora_set_tracker_blocking([self blockTrackers] ? 1 : 0);
     YZStartWatchingNetwork();
     yozora_set_economy_raster([self economyRasterActive] ? 1 : 0);

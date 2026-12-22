@@ -40,6 +40,7 @@ static NSString *const YZSitesRowIdentifier = @"yozora.sites.row";
     switch (_kinds.selectedSegment) {
     case 1: return YOZORA_SITE_NOTIFICATIONS;
     case 2: return YOZORA_SITE_ADBLOCK_PAUSED;
+    case 3: return YOZORA_SITE_LARGE_SCRIPTS;
     default: return YOZORA_SITE_GEOLOCATION;
     }
 }
@@ -69,7 +70,7 @@ static NSString *const YZSitesRowIdentifier = @"yozora.sites.row";
     _clear.accessibilityLabel = YZT(@"Сбросить список");
     [_clear addTarget:self action:@selector(clearPressed) forControlEvents:UIControlEventTouchUpInside];
     [_bar addSubview:_clear];
-    _kinds = [[YZSegmentedPill alloc] initWithTitles:[NSArray arrayWithObjects:YZT(@"Место"), YZT(@"Уведомления"), YZT(@"Реклама"), nil] icons:nil];
+    _kinds = [[YZSegmentedPill alloc] initWithTitles:[NSArray arrayWithObjects:YZT(@"Место"), YZT(@"Уведомления"), YZT(@"Реклама"), YZT(@"Скрипты"), nil] icons:nil];
     [_kinds addTarget:self action:@selector(kindChanged) forControlEvents:UIControlEventValueChanged];
     [_card addSubview:_kinds];
     _table = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];

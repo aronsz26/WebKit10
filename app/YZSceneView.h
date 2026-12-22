@@ -1,6 +1,9 @@
 #import <UIKit/UIKit.h>
 #include "yozora_core.h"
 
+/* renderInContext: of a layer with the tiles of a page in it. Core Animation leaves out a layer that shows an IOSurface */
+void YZRenderLayer(CALayer *layer, CGContextRef context);
+
 @interface YZSceneView : UIView {
     yozora_scene *_scene;
     NSMutableDictionary *_nodes;

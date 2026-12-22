@@ -95,4 +95,8 @@
 - (void)pageViewDidChangeRasterFactor:(YZPageView *)view;
 /* the user asked to share the selected text, from a place of the page view */
 - (void)pageView:(YZPageView *)view shareText:(NSString *)text fromRect:(CGRect)rect;
+@optional
+/* the page is about to scroll down, or could not scroll up any further: the bars over it may move first, as the address bar of Safari does.
+   returns how much they took */
+- (int)pageView:(YZPageView *)view moveBarsBy:(int)distance;
 @end

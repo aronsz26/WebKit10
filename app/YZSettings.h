@@ -93,6 +93,9 @@ enum { YZHomePartLogo, YZHomePartName, YZHomePartSearch, YZHomePartRecent };
 + (void)setSaveHistory:(BOOL)enabled;
 + (BOOL)javascript;
 + (void)setJavascript:(BOOL)enabled;
+/* scripts over the limit for this phone run, off by default: they are what makes a page stand still (YozoraScriptLimits.h) */
++ (BOOL)largeScripts;
++ (void)setLargeScripts:(BOOL)enabled;
 + (BOOL)blockThirdPartyCookies;
 + (void)setBlockThirdPartyCookies:(BOOL)enabled;
 /* pages are asked for fewer animations and run them at 30 frames a second, on by default for phones under a gigabyte */

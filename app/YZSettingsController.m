@@ -65,6 +65,7 @@ typedef enum {
     YZRowClearHistory,
     YZRowClearSiteData,
     YZRowJavascript,
+    YZRowLargeScripts,
     YZRowEconomy,
     YZRowEconomyMobile,
     YZRowReduceMotion,
@@ -1341,9 +1342,9 @@ static NSArray *YZSiteHeaders;
         [self generalSection:row],
         [NSArray arrayWithObjects:YZT(@"Приватность и безопасность"), row(YZRowBlockTrackers), row(YZRowAdblockRules), row(YZRowPasswords), row(YZRowSitePermissions), row(YZRowDns), row(YZRowUserAgent), row(YZRowUserscripts), row(YZRowCertificates), row(YZRowBlockThirdPartyCookies),
          row(YZRowSaveHistory), row(YZRowClearHistory), row(YZRowClearSiteData), nil],
-        [NSArray arrayWithObjects:YZT(@"Страницы"), row(YZRowJavascript), row(YZRowEconomy), row(YZRowEconomyMobile), row(YZRowReduceMotion), row(YZRowWebFonts), nil],
+        [NSArray arrayWithObjects:YZT(@"Страницы"), row(YZRowJavascript), row(YZRowLargeScripts), row(YZRowEconomy), row(YZRowEconomyMobile), row(YZRowReduceMotion), row(YZRowWebFonts), nil],
         developer,
-        [NSArray arrayWithObjects:YZT(@"О программе"), row(YZRowUpdate), row(YZRowAbout), nil],
+        [NSArray arrayWithObjects:YZT(@"О программе"), row(YZRowAbout), nil],
         nil];
 }
 
@@ -1689,6 +1690,7 @@ static NSArray *YZEngineLogos(void) {
     case YZRowClearHistory: return YZT(@"Очистить историю");
     case YZRowClearSiteData: return YZT(@"Очистить данные сайтов");
     case YZRowJavascript: return @"JavaScript";
+    case YZRowLargeScripts: return YZT(@"Большие скрипты");
     case YZRowEconomy: return YZT(@"Экономная отрисовка");
     case YZRowEconomyMobile: return YZT(@"Только на мобильной сети");
     case YZRowReduceMotion: return YZT(@"Меньше анимаций");
@@ -1726,6 +1728,7 @@ static NSArray *YZEngineLogos(void) {
         YZRelease *release = [YZUpdate cachedRelease];
         return [YZUpdate isNewer:release] ? [NSString stringWithFormat:YZT(@"Доступна %@"), release.tag] : [NSString stringWithFormat:YZT(@"Установлена %@"), [YZUpdate installedVersion]];
     }
+    case YZRowLargeScripts: return YZT(@"Страницы с ними подолгу не отвечают, сайт можно разрешить в меню");
     case YZRowAdblockRules: return YZT(@"Свои правила, как в списках Adblock Plus");
     case YZRowSitePermissions: return YZT(@"Место, уведомления и сайты без блокировщика");
     case YZRowPasswords: return YZT(@"Логины сайтов в связке ключей");
@@ -1779,6 +1782,7 @@ static NSArray *YZEngineLogos(void) {
     case YZRowClearHistory: return YZIconDelete;
     case YZRowClearSiteData: return YZIconSweep;
     case YZRowJavascript: return YZIconCode;
+    case YZRowLargeScripts: return YZIconCode;
     case YZRowEconomy: return YZIconSpeed;
     case YZRowEconomyMobile: return YZIconSpeed;
     case YZRowMascotGlow: return YZIconBrush;
@@ -1801,7 +1805,7 @@ static NSArray *YZEngineLogos(void) {
 
 - (BOOL)isSwitch:(YZRow)kind {
     return kind == YZRowBlockTrackers || kind == YZRowBlockThirdPartyCookies || kind == YZRowSaveHistory
-        || kind == YZRowJavascript || kind == YZRowEconomy || kind == YZRowEconomyMobile || kind == YZRowMascotGlow || kind == YZRowReduceMotion || kind == YZRowWebFonts
+        || kind == YZRowJavascript || kind == YZRowLargeScripts || kind == YZRowEconomy || kind == YZRowEconomyMobile || kind == YZRowMascotGlow || kind == YZRowReduceMotion || kind == YZRowWebFonts
         || kind == YZRowDebug || kind == YZRowLogging || kind == YZRowZombies || kind == YZRowUnlockDesigns || kind == YZRowJit || kind == YZRowMetal;
 }
 
@@ -1811,6 +1815,7 @@ static NSArray *YZEngineLogos(void) {
     case YZRowBlockThirdPartyCookies: return [YZSettings blockThirdPartyCookies];
     case YZRowSaveHistory: return [YZSettings saveHistory];
     case YZRowJavascript: return [YZSettings javascript];
+    case YZRowLargeScripts: return [YZSettings largeScripts];
     case YZRowEconomy: return [YZSettings economyRaster];
     case YZRowEconomyMobile: return [YZSettings economyOnlyOnMobile];
     case YZRowMascotGlow: return [YZSettings mascotGlow];
@@ -1833,6 +1838,7 @@ static NSArray *YZEngineLogos(void) {
     case YZRowBlockThirdPartyCookies: [YZSettings setBlockThirdPartyCookies:on]; break;
     case YZRowSaveHistory: [YZSettings setSaveHistory:on]; break;
     case YZRowJavascript: [YZSettings setJavascript:on]; break;
+    case YZRowLargeScripts: [YZSettings setLargeScripts:on]; break;
     case YZRowEconomy: [YZSettings setEconomyRaster:on]; break;
     case YZRowEconomyMobile: [YZSettings setEconomyOnlyOnMobile:on]; break;
     case YZRowMascotGlow:
@@ -3012,6 +3018,7 @@ static NSString *YZUserAgentProblem(yozora_user_agent_status status) {
 // the links: the title, the address under it
 - (NSArray *)links {
     return [NSArray arrayWithObjects:
+        [NSArray arrayWithObjects:YZT(@"Основано на Yozora"), @"sqmrak, GPL-3.0", @"https://github.com/sqmrak/yozora", [NSNumber numberWithInt:YZIconInfo], nil],
         [NSArray arrayWithObjects:@"GitHub", @"https://github.com/sqmrak/yozora", @"https://github.com/sqmrak/yozora", [NSNumber numberWithInt:YZIconCode], nil],
         [NSArray arrayWithObjects:YZT(@"Telegram-канал"), @"@sqmrakdev", @"https://t.me/sqmrakdev", [NSNumber numberWithInt:YZIconShare], nil],
         // no address: the row shows what it names. the version of the engine is the one this build was made from, `core/source.json`

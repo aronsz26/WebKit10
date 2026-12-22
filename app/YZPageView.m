@@ -345,6 +345,17 @@ typedef struct {
     [super touchesBegan:touches withEvent:event];
 }
 
+// the bars over the page go before it on the way down and come back after it on the way up
+- (int)scrollPageBy:(int)step {
+    BOOL bars = [_delegate respondsToSelector:@selector(pageView:moveBarsBy:)];
+    int moved = bars && step > 0 ? [_delegate pageView:self moveBarsBy:step] : 0;
+    if (step != moved)
+        moved += yozora_core_scroll(_core, step - moved);
+    if (bars && step < 0 && moved != step)
+        moved += [_delegate pageView:self moveBarsBy:step - moved];
+    return moved;
+}
+
 // moves what is under the finger: a block that scrolls on its own takes what it can, the page the rest.
 // returns how much of each direction was used so a drag against an end answers at once. an enlarged view
 // moves over the viewport first
@@ -362,7 +373,7 @@ typedef struct {
     if (blockX || blockY)
         yozora_core_scroll_inner(_core, (int)lroundf(point.x), (int)lroundf(point.y), blockX, blockY, &restX, &restY);
     if (scale <= 1.0f) {
-        int moved = restY ? yozora_core_scroll(_core, restY) : 0;
+        int moved = restY ? [self scrollPageBy:restY] : 0;
         *usedX = x - restX;
         *usedY = (y - restY) + moved;
         return;
@@ -376,7 +387,7 @@ typedef struct {
     // the page scrolls in whole points, the part of a point that is left waits for the next move
     float wanted = pageY + _zoomScrollRemainder;
     int step = (int)wanted;
-    int moved = step ? yozora_core_scroll(_core, step) : 0;
+    int moved = step ? [self scrollPageBy:step] : 0;
     float unusedY = 0;
     if (moved == step)
         _zoomScrollRemainder = wanted - step;

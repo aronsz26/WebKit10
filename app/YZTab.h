@@ -30,6 +30,8 @@
 - (BOOL)isBlank;
 /* the memory copy of the preview goes, the stored one stays and is read again when the tray asks for it */
 - (void)dropThumbnailFromMemory;
+/* the same once its file is written, a private preview has no file and stays */
+- (void)dropThumbnailWhenStored;
 /* a preview of an earlier run is waiting in the caches directory */
 - (void)noteStoredThumbnail;
 /* the stored preview is deleted, for a tab that was closed */

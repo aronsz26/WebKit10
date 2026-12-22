@@ -1,5 +1,6 @@
 #import "YZMotion.h"
 #import "YZTheme.h"
+#import "YZSceneView.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
@@ -150,7 +151,7 @@ UIView *YZMotionBeginReveal(UIView *host) {
         UIGraphicsEndImageContext();
         return nil;
     }
-    [host.layer renderInContext:context];
+    YZRenderLayer(host.layer, context);
     UIImage *picture = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     UIImageView *cover = [[[UIImageView alloc] initWithImage:picture] autorelease];

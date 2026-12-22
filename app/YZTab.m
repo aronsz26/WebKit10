@@ -78,11 +78,13 @@ static NSString *YZNewIdentifier(void) {
     }
     _thumbnailOnDisk = YES;
     NSString *path = YZThumbnailPath(_identifier);
-    NSData *data = path ? UIImageJPEGRepresentation(thumbnail, 0.82f) : nil;
-    if (!data)
+    if (!path)
         return;
-    // the block keeps the path and the bytes until the file is written
+    // the block keeps the path and the picture until the file is written. packing one takes an iphone 4S about 0.1 s, too long for the interface
     dispatch_async(YZThumbnailQueue(), ^{
+        NSData *data = UIImageJPEGRepresentation(thumbnail, 0.82f);
+        if (!data)
+            return;
         NSFileManager *files = [NSFileManager defaultManager];
         NSString *directory = [path stringByDeletingLastPathComponent];
         NSDictionary *mode = [NSDictionary dictionaryWithObject:[NSNumber numberWithUnsignedLong:0700] forKey:NSFilePosixPermissions];
@@ -96,6 +98,18 @@ static NSString *YZNewIdentifier(void) {
 - (void)dropThumbnailFromMemory {
     [_thumbnail release];
     _thumbnail = nil;
+}
+
+- (void)dropThumbnailWhenStored {
+    if (!_thumbnail || !_thumbnailOnDisk || _isPrivate)
+        return;
+    UIImage *picture = _thumbnail;
+    dispatch_async(YZThumbnailQueue(), ^{
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (_thumbnail == picture)
+                [self dropThumbnailFromMemory];
+        });
+    });
 }
 
 - (void)noteStoredThumbnail {

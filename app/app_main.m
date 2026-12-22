@@ -247,6 +247,9 @@ static void YZProbeWirelessData(void) {
 
 // a link that starts the app waits for the browser, a later link replaces an earlier one still waiting
 - (BOOL)openLink:(NSURL *)url {
+    // webkit6:https://example.com/ opens the address here while http and https stay with Safari
+    if ([[[url scheme] lowercaseString] isEqualToString:@"webkit6"])
+        url = [NSURL URLWithString:[[url absoluteString] substringFromIndex:8]];
     if (_browser)
         return [_browser openExternalURL:url];
     NSString *scheme = [[url scheme] lowercaseString];
@@ -284,15 +287,9 @@ static void YZProbeWirelessData(void) {
     [YZCrash applicationDidEnterBackground];
     [_browser saveTabsAndWait];
     [self flushCachesInBackground:application];
-    // pages do not run while the app is hidden, the thread resumes with the app. queued work, the flush above included, still runs,
-    // except behind a page that waits at the gl gate below until the app is back
+    // pages do not run while the app is hidden, the thread resumes with the app. queued work, the flush above included, still runs
     yozora_set_background(1);
     [self keepDownloadsRunning];
-    // last: the system takes the graphics chip back soon after this returns (on ios 9 with an a5 from 1.5 s for
-    // home and from 0.35 s for a lock, the app then ends in gpusSubmitDataBuffers under a webgl call) and the
-    // core thread can still be in a script that draws. from here its gl calls wait for the return
-    if (!yozora_gl_set_allowed(0))
-        NSLog(@"yozora: a gl call was still in the driver a second after the gl gate shut");
 }
 - (void)applicationWillEnterForeground:(UIApplication *)application {
     (void)application;
@@ -300,7 +297,6 @@ static void YZProbeWirelessData(void) {
 #if defined(__arm64__)
     yozora_metal_set_allowed([YZSettings metal]);
 #endif
-    yozora_gl_set_allowed(1);
     [YZCrash applicationWillEnterForeground];
     [self endBackgroundTask];
     yozora_set_background(0);

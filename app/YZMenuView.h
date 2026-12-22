@@ -12,6 +12,7 @@ typedef enum {
     YZMenuShare,
     YZMenuTranslate,
     YZMenuAdblock,
+    YZMenuLargeScripts,
     YZMenuBookmarkPage,
     YZMenuReader,
     YZMenuSavePage,

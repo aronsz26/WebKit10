@@ -1,6 +1,85 @@
 #import "YZSceneView.h"
 #import <QuartzCore/QuartzCore.h>
 #include <math.h>
+#include <dlfcn.h>
+
+typedef struct {
+    CFTypeID (*type)(void);
+    int (*lock)(CFTypeRef, uint32_t, uint32_t *);
+    int (*unlock)(CFTypeRef, uint32_t, uint32_t *);
+    void *(*base)(CFTypeRef);
+    size_t (*rowBytes)(CFTypeRef);
+    size_t (*width)(CFTypeRef);
+    size_t (*height)(CFTypeRef);
+} YZSurfaceCalls;
+
+// the surfaces among the contents of the layers that touch the picture, each with its layer
+static void YZCollectSurfaces(CALayer *layer, CALayer *root, CGRect area, CFTypeID type, NSMutableArray *found) {
+    if (layer.hidden)
+        return;
+    id contents = layer.contents;
+    if (contents && CFGetTypeID((CFTypeRef)contents) == type && CGRectIntersectsRect([layer convertRect:layer.bounds toLayer:root], area))
+        [found addObject:layer];
+    for (CALayer *child in layer.sublayers)
+        YZCollectSurfaces(child, root, area, type, found);
+}
+
+void YZRenderLayer(CALayer *layer, CGContextRef context) {
+    static YZSurfaceCalls calls;
+    static BOOL usable, looked;
+    if (!looked) {
+        looked = YES;
+        void *library = dlopen("/System/Library/PrivateFrameworks/IOSurface.framework/IOSurface", RTLD_LAZY);
+        if (library) {
+            *(void **)&calls.type = dlsym(library, "IOSurfaceGetTypeID");
+            *(void **)&calls.lock = dlsym(library, "IOSurfaceLock");
+            *(void **)&calls.unlock = dlsym(library, "IOSurfaceUnlock");
+            *(void **)&calls.base = dlsym(library, "IOSurfaceGetBaseAddress");
+            *(void **)&calls.rowBytes = dlsym(library, "IOSurfaceGetBytesPerRow");
+            *(void **)&calls.width = dlsym(library, "IOSurfaceGetWidth");
+            *(void **)&calls.height = dlsym(library, "IOSurfaceGetHeight");
+            usable = calls.type && calls.lock && calls.unlock && calls.base && calls.rowBytes && calls.width && calls.height;
+        }
+    }
+    NSMutableArray *layers = [NSMutableArray array];
+    if (usable)
+        YZCollectSurfaces(layer, layer, layer.bounds, calls.type(), layers);
+    // an image over the same memory stands in for each surface while the picture is drawn. nothing of it reaches the screen: the surfaces are
+    // back before the transaction ends
+    NSMutableArray *surfaces = [NSMutableArray arrayWithCapacity:[layers count]];
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *picture in layers) {
+        id surface = picture.contents;
+        [surfaces addObject:surface];
+        CFTypeRef held = (CFTypeRef)surface;
+        static const uint32_t readOnly = 1;
+        if (calls.lock(held, readOnly, NULL))
+            continue;
+        size_t row = calls.rowBytes(held), width = calls.width(held), height = calls.height(held);
+        CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, calls.base(held), row * height, NULL);
+        CGImageRef image = provider ? CGImageCreate(width, height, 8, 32, row, space,
+            kCGBitmapByteOrder32Little | (picture.opaque ? kCGImageAlphaNoneSkipFirst : kCGImageAlphaPremultipliedFirst), provider, NULL, NO, kCGRenderingIntentDefault) : NULL;
+        CGDataProviderRelease(provider);
+        if (image)
+            picture.contents = (id)image;
+        else
+            calls.unlock(held, readOnly, NULL);
+        CGImageRelease(image);
+    }
+    [layer renderInContext:context];
+    for (NSUInteger i = 0; i < [layers count]; ++i) {
+        CALayer *picture = [layers objectAtIndex:i];
+        id surface = [surfaces objectAtIndex:i];
+        if (picture.contents == surface)
+            continue;
+        picture.contents = surface;
+        calls.unlock((CFTypeRef)surface, 1, NULL);
+    }
+    [CATransaction commit];
+    CGColorSpaceRelease(space);
+}
 
 @interface YZSceneNode : NSObject {
 @public
@@ -12,6 +91,7 @@
     NSMutableDictionary *pixels;
     uint32_t background;
     BOOL hasBackground;
+    BOOL animated;
 }
 - (id)initWithPreserves3D:(BOOL)preserves;
 @end
@@ -90,6 +170,22 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
     _scene = NULL;
 }
 
+// grey boxes that shimmer until the page has its content: willhaben.at shows 81, and the graphics chip of an iphone 4S fell to
+// 20 frames per second. a spinner or two go on
+static BOOL YZSceneRestsEndless(const yozora_scene_layer *states, unsigned count) {
+#ifdef __arm__
+    unsigned endless = 0;
+    for (unsigned i = 0; i < count; ++i)
+        for (unsigned j = 0; j < states[i].animation_count; ++j)
+            if (states[i].animations[j].iterations < 0 && ++endless > 12)
+                return YES;
+#else
+    (void)states;
+    (void)count;
+#endif
+    return NO;
+}
+
 - (void)showScene:(yozora_scene *)scene {
     static CGColorSpaceRef space;
     if (!space)
@@ -107,6 +203,7 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
     const yozora_scene_layer *states = yozora_scene_layers(scene);
     unsigned count = yozora_scene_layer_count(scene);
     NSMutableDictionary *orders = [NSMutableDictionary dictionary];
+    BOOL rest = YZSceneRestsEndless(states, count);
     for (unsigned i = 0; i < count; ++i) {
         const yozora_scene_layer *state = &states[i];
         NSNumber *key = [NSNumber numberWithUnsignedLongLong:state->id];
@@ -122,8 +219,12 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
         }
         CALayer *layer = node->layer;
         CGFloat screenScale = self.contentScaleFactor;
-        if (layer.contentsScale != screenScale) {
-            layer.contentsScale = screenScale;
+        // a transform layer has no pixels and takes neither of the two: Core Animation says so in the log each time, and fifty of those lines
+        // held the interface for 80 ms on an iphone 4S when heise.de came in
+        BOOL drawn = !state->preserves_3d;
+        if (node->contents.contentsScale != screenScale) {
+            if (drawn)
+                layer.contentsScale = screenScale;
             node->contents.contentsScale = screenScale;
             node->children.contentsScale = screenScale;
         }
@@ -152,7 +253,7 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
             node->contents.hidden = state->hidden;
         if (!CATransform3DEqualToTransform(node->children.sublayerTransform, childrenTransform))
             node->children.sublayerTransform = childrenTransform;
-        if (!node->hasBackground || node->background != state->background) {
+        if (drawn && (!node->hasBackground || node->background != state->background)) {
             uint32_t color = state->background;
             layer.backgroundColor = [UIColor colorWithRed:((color >> 16) & 255) / 255.0f
                                                     green:((color >> 8) & 255) / 255.0f
@@ -163,6 +264,8 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
         NSMutableSet *animationKeys = state->animation_count ? [NSMutableSet set] : nil;
         for (unsigned j = 0; j < state->animation_count; ++j) {
             const yozora_scene_animation *source = &state->animations[j];
+            if (rest && source->iterations < 0)
+                continue;
             NSString *animationKey = [NSString stringWithFormat:@"yz:%llu", (unsigned long long)source->id];
             [animationKeys addObject:animationKey];
             if ([layer animationForKey:animationKey])
@@ -202,9 +305,13 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
             }
             [layer addAnimation:animation forKey:animationKey];
         }
-        for (NSString *key in [layer animationKeys]) {
-            if ([key hasPrefix:@"yz:"] && ![animationKeys containsObject:key])
-                [layer removeAnimationForKey:key];
+        // asking a layer for its keys makes an array each time, only a layer that was given one can have any
+        if (node->animated || state->animation_count) {
+            for (NSString *key in [layer animationKeys]) {
+                if ([key hasPrefix:@"yz:"] && ![animationKeys containsObject:key])
+                    [layer removeAnimationForKey:key];
+            }
+            node->animated = state->animation_count != 0;
         }
         NSMutableSet *tileKeys = state->tile_count ? [NSMutableSet set] : nil;
         for (unsigned j = 0; j < state->tile_count; ++j) {
@@ -213,7 +320,7 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
             // scrolled
             NSNumber *tileKey = [NSNumber numberWithLongLong:(long long)lroundf(tile->x) * 4294967296LL + (long long)(unsigned int)(int)lroundf(tile->y)];
             [tileKeys addObject:tileKey];
-            NSValue *previous = [node->pixels objectForKey:tileKey];
+            NSNumber *previous = [node->pixels objectForKey:tileKey];
             CALayer *picture = [node->tiles objectForKey:tileKey];
             if (picture) {
                 CGPoint position = CGPointMake(tile->x, tile->y);
@@ -224,7 +331,7 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
                     picture.bounds = bounds;
                 if (picture.contentsScale != tile->scale)
                     picture.contentsScale = tile->scale;
-                if (previous && [previous pointerValue] == (tile->surface ? tile->surface : (void *)tile->image))
+                if (previous && [previous unsignedLongLongValue] == tile->serial)
                     continue;
             }
             // unchanged tiles keep only their own pixels alive while other layers animate
@@ -238,7 +345,7 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
                     continue;
                 }
                 image = CGImageCreate(tile->width, tile->height, 8, 32, tile->row_bytes, space,
-                    kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst, provider, NULL, NO, kCGRenderingIntentDefault);
+                    kCGBitmapByteOrder32Little | (tile->opaque ? kCGImageAlphaNoneSkipFirst : kCGImageAlphaPremultipliedFirst), provider, NULL, NO, kCGRenderingIntentDefault);
                 CGDataProviderRelease(provider);
                 if (!image) {
                     NSLog(@"yozora: cannot allocate scene image");
@@ -254,12 +361,17 @@ static void YZSceneReleasePixels(void *context, const void *data, size_t size) {
             picture.position = CGPointMake(tile->x, tile->y);
             picture.bounds = CGRectMake(0, 0, tile->width / tile->scale, tile->height / tile->scale);
             picture.contentsScale = tile->scale;
+            // the compositor of a slow phone copies such a tile and does not mix it with what lies under it
+            if (picture.opaque != !!tile->opaque)
+                picture.opaque = !!tile->opaque;
             picture.contents = tile->surface ? (id)tile->surface : (id)image;
-            [node->pixels setObject:[NSValue valueWithPointer:(tile->surface ? tile->surface : (void *)tile->image)] forKey:tileKey];
+            [node->pixels setObject:[NSNumber numberWithUnsignedLongLong:tile->serial] forKey:tileKey];
             if (image)
                 CGImageRelease(image);
         }
-        for (NSNumber *tileKey in [node->tiles allKeys]) {
+        // every key of this scene is in the node by now, unless an image failed: the same number means the same tiles
+        NSArray *held = [node->tiles count] == [tileKeys count] ? nil : [node->tiles allKeys];
+        for (NSNumber *tileKey in held) {
             if (![tileKeys containsObject:tileKey]) {
                 [[node->tiles objectForKey:tileKey] removeFromSuperlayer];
                 [node->tiles removeObjectForKey:tileKey];

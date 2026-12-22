@@ -179,6 +179,7 @@
     NSString *_shownURL;
     NSString *_shownTitle;
     NSString *_shownBanner;
+    BOOL _emptyTold;
     int _shownState;
     int _shownProgress;
     int _shownTabCount;

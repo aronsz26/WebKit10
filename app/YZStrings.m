@@ -6,6 +6,15 @@ static NSDictionary *YZEnglish(void) {
     if (table)
         return table;
     table = [[NSDictionary alloc] initWithObjectsAndKeys:
+        @"Large scripts", @"Большие скрипты",
+        @"Pages with them stop answering for a long time. A site can be allowed in the menu", @"Страницы с ними подолгу не отвечают, сайт можно разрешить в меню",
+        @"Large scripts run on this site", @"Большие скрипты разрешены на этом сайте",
+        @"Large scripts are off on this site", @"Большие скрипты выключены на этом сайте",
+        @"Turn large scripts off here", @"Выключить большие скрипты на сайте",
+        @"Allow large scripts", @"Разрешить большие скрипты",
+        @"This page needs its large scripts. The menu can allow them", @"Этой странице нужны большие скрипты. Их можно разрешить в меню",
+        @"Scripts", @"Скрипты",
+        @"Based on Yozora", @"Основано на Yozora",
         @"Site headers", @"Заголовки сайтов",
         @"All HTTPS sites", @"Все HTTPS-сайты",
         @"Off", @"Выключено",
@@ -575,6 +584,14 @@ static NSDictionary *YZJapanese(void) {
     if (table)
         return table;
     table = [[NSDictionary alloc] initWithObjectsAndKeys:
+        @"大きなスクリプト", @"Большие скрипты",
+        @"ページが長時間応答しなくなります。メニューからサイトごとに許可できます", @"Страницы с ними подолгу не отвечают, сайт можно разрешить в меню",
+        @"このサイトで大きなスクリプトを許可しました", @"Большие скрипты разрешены на этом сайте",
+        @"このサイトで大きなスクリプトをオフにしました", @"Большие скрипты выключены на этом сайте",
+        @"大きなスクリプトをオフ", @"Выключить большие скрипты на сайте",
+        @"大きなスクリプトを許可", @"Разрешить большие скрипты",
+        @"スクリプト", @"Скрипты",
+        @"Yozoraベース", @"Основано на Yozora",
         @"サイトのヘッダー", @"Заголовки сайтов",
         @"すべての HTTPS サイト", @"Все HTTPS-сайты",
         @"無効", @"Выключено",
@@ -1131,6 +1148,14 @@ static NSDictionary *YZChinese(void) {
     if (table)
         return table;
     table = [[NSDictionary alloc] initWithObjectsAndKeys:
+        @"大型脚本", @"Большие скрипты",
+        @"会使页面长时间无响应，可在菜单中为网站单独允许", @"Страницы с ними подолгу не отвечают, сайт можно разрешить в меню",
+        @"已允许此网站的大型脚本", @"Большие скрипты разрешены на этом сайте",
+        @"已关闭此网站的大型脚本", @"Большие скрипты выключены на этом сайте",
+        @"关闭此网站的大型脚本", @"Выключить большие скрипты на сайте",
+        @"允许大型脚本", @"Разрешить большие скрипты",
+        @"脚本", @"Скрипты",
+        @"基于 Yozora", @"Основано на Yozora",
         @"网站请求头", @"Заголовки сайтов",
         @"所有 HTTPS 网站", @"Все HTTPS-сайты",
         @"已关闭", @"Выключено",

@@ -1,5 +1,6 @@
 #import <objc/message.h>
 #import "YZBrowserController.h"
+#import "YZSceneView.h"
 #import "YZGamepad.h"
 #import "YZCertificates.h"
 #import "YZHomeElementsEditor.h"
@@ -94,12 +95,14 @@ static UIImage *YZThumbnailFromView(UIView *view) {
         return nil;
     }
     CGContextScaleCTM(context, captureScale, captureScale);
-    [view.layer renderInContext:context];
+    YZRenderLayer(view.layer, context);
     UIImage *capture = [UIGraphicsGetImageFromCurrentImageContext() retain];
     UIGraphicsEndImageContext();
     if (!capture)
         return nil;
     CGFloat scale = MIN(captureScale, YZThumbnailPixels() / size.width);
+    if (scale == captureScale)
+        return [capture autorelease];
     UIGraphicsBeginImageContextWithOptions(CGSizeMake(size.width * scale, size.height * scale), YES, 1);
     context = UIGraphicsGetCurrentContext();
     if (!context) {
@@ -684,7 +687,25 @@ static UIImage *YZThumbnailFromView(UIView *view) {
     _lastLoadState = 0;
 }
 
+// a preview is 2.5 MB on a screen of 640 points across and lies in a file as well: only the open page keeps its own, the tray reads the others
+- (void)lightenTabs {
+    if (!_tabsView.hidden)
+        return;
+    [_tabsView releaseThumbnails];
+    YZTab *open = [self currentTab];
+    for (NSArray *tabs in [NSArray arrayWithObjects:_tabs, _otherTabs, nil])
+        for (YZTab *tab in tabs)
+            if (tab != open)
+                [tab dropThumbnailWhenStored];
+}
+
+- (void)lightenTabsSoon {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(lightenTabs) object:nil];
+    [self performSelector:@selector(lightenTabs) withObject:nil afterDelay:2];
+}
+
 - (void)parkCoreKeepingTab:(YZTab *)kept {
+    [self lightenTabsSoon];
     [self closePageControls];
     [self closeFindBar];
     // media players belong to the controller, a cached page must not keep an orphaned native player
@@ -740,7 +761,7 @@ static UIImage *YZThumbnailFromView(UIView *view) {
     if (bounds.size.width <= 0 || bounds.size.height <= 0 || !_hasFrame)
         return nil;
     UIGraphicsBeginImageContextWithOptions(bounds.size, YES, 0);
-    [_pageView.layer renderInContext:UIGraphicsGetCurrentContext()];
+    YZRenderLayer(_pageView.layer, UIGraphicsGetCurrentContext());
     UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
     UIGraphicsEndImageContext();
     UIImageView *snapshot = [[[UIImageView alloc] initWithImage:image] autorelease];
@@ -2192,6 +2213,7 @@ static const CGFloat YZTabStripHeight = 44;
     [self watchGeolocation];
     [self watchNotifications];
     [self watchPageControls];
+    [self watchSkippedScripts];
     [self watchExternalLinks];
     [self watchUserscriptOffers];
     [self watchLongPresses];
@@ -2998,6 +3020,17 @@ static UIColor *YZColorFromCSS(NSString *text) {
     [self showBanner:yozora_adblock_site_paused([site UTF8String]) ? YZT(@"Блокировщик выключен на этом сайте") : YZT(@"Блокировщик включён на этом сайте")];
 }
 
+- (void)toggleLargeScriptsForSite {
+    NSString *site = [self adblockSite];
+    if (!site || !_core)
+        return;
+    BOOL allow = !yozora_large_scripts_site([site UTF8String]);
+    yozora_large_scripts_set_site([site UTF8String], allow);
+    if (!yozora_core_reload(_core))
+        NSLog(@"yozora: the page could not be loaded again after the script limit changed for %@", site);
+    [self showBanner:allow ? YZT(@"Большие скрипты разрешены на этом сайте") : YZT(@"Большие скрипты выключены на этом сайте")];
+}
+
 - (void)menuPressed {
     [_input resignFirstResponder];
     if (_menu)
@@ -3016,6 +3049,14 @@ static UIColor *YZColorFromCSS(NSString *text) {
     } else {
         add(YZMenuNewTab, YZT(@"Новая вкладка"), YZIconPlus);
     }
+    // offered where something was left out, and where the person allowed it before. near the top: the menu scrolls on a small phone
+    // and a page that stays empty is the one it is looked for on
+    NSString *scripted = blank || incognito || ![YZSettings javascript] || [YZSettings largeScripts] ? nil : [self adblockSite];
+    unsigned skipped = scripted && _core ? yozora_core_skipped_scripts(_core) : 0;
+    if (scripted && yozora_large_scripts_site([scripted UTF8String]))
+        add(YZMenuLargeScripts, YZT(@"Выключить большие скрипты на сайте"), YZIconCode);
+    else if (skipped)
+        add(YZMenuLargeScripts, [NSString stringWithFormat:@"%@: %u", YZT(@"Разрешить большие скрипты"), skipped], YZIconCode);
     add(YZMenuBookmarks, YZT(@"Избранное"), YZIconBookmarks);
     // the history of the profile is not shown in the private session
     if (!incognito)
@@ -3274,6 +3315,9 @@ static size_t YZSnapshotBudget(void) {
     case YZMenuAdblock:
         [self toggleAdblockForSite];
         break;
+    case YZMenuLargeScripts:
+        [self toggleLargeScriptsForSite];
+        break;
     case YZMenuSettings:
         [self presentSettings];
         break;
@@ -3401,12 +3445,8 @@ static size_t YZSnapshotBudget(void) {
     [self openExternalURL:[NSURL URLWithString:address]];
 }
 
+// the releases of Yozora are another build with another identifier, this one never looks for them
 - (void)checkForUpdate {
-    [YZUpdate check:^(YZRelease *release, BOOL failed) {
-        (void)failed;
-        if ([YZUpdate isNewer:release])
-            [YZUpdateCard presentInView:self.view openPage:^{ [self openExternalURL:[NSURL URLWithString:YZReleasePageAddress]]; }];
-    }];
 }
 
 - (void)listController:(YZListController *)controller didSelectURL:(NSString *)url {
@@ -3428,6 +3468,7 @@ static size_t YZSnapshotBudget(void) {
 
 - (void)tabsView:(YZTabsView *)view didSelectIndex:(NSUInteger)index {
     (void)view;
+    [self lightenTabsSoon];
     [YZTheme setView:_tabsView shown:NO scale:1];
     if (index != _current)
         [self switchToTab:index fromTray:YES];
@@ -3445,6 +3486,7 @@ static size_t YZSnapshotBudget(void) {
 
 - (void)tabsViewDidRequestNewTab:(YZTabsView *)view {
     (void)view;
+    [self lightenTabsSoon];
     [self addBlankTab];
     // the flat stack brings the new page in and opens it, the others fade out as they did
     if (![_tabsView presentNewTab:_tabs selected:_current])
@@ -3458,6 +3500,7 @@ static size_t YZSnapshotBudget(void) {
 
 - (void)tabsViewDidFinish:(YZTabsView *)view {
     (void)view;
+    [self lightenTabsSoon];
     [YZTheme setView:_tabsView shown:NO scale:1];
 }
 
@@ -3846,6 +3889,36 @@ typedef enum {
     }
 }
 
+// a dot on the menu button where large scripts were left out: a page that stays empty has its answer there, "Allow large scripts"
+- (void)watchSkippedScripts {
+    static const int markTag = 7301;
+    UIView *mark = [_menuButton viewWithTag:markTag];
+    BOOL show = _core && !_menu && _home.hidden && ![YZSettings largeScripts] && ![YZSettings incognito] && yozora_core_skipped_scripts(_core) > 0;
+    if (!mark) {
+        if (!show)
+            return;
+        mark = [[[UIView alloc] initWithFrame:CGRectMake(0, 0, 6, 6)] autorelease];
+        mark.tag = markTag;
+        mark.userInteractionEnabled = NO;
+        mark.layer.cornerRadius = 3;
+        mark.hidden = YES;
+        [_menuButton addSubview:mark];
+    }
+    // told once, a page that stays white looks like a fault otherwise
+    BOOL empty = show && yozora_core_empty_page(_core);
+    if (empty && !_emptyTold) {
+        NSString *text = YZT(@"Этой странице нужны большие скрипты. Их можно разрешить в меню");
+        [self showBanner:text];
+        [self performSelector:@selector(clearBannerIfShowing:) withObject:text afterDelay:6];
+    }
+    _emptyTold = empty;
+    if (mark.hidden != !show) {
+        mark.hidden = !show;
+        mark.backgroundColor = [YZTheme accentColor];
+        mark.center = CGPointMake(floorf(_menuButton.bounds.size.width / 2) + 9, floorf(_menuButton.bounds.size.height / 2) - 8);
+    }
+}
+
 - (void)watchPageControls {
     // one question at a time, and none under another screen: the rest waits in the core
     if (!_core || _controlSheet || _targetMenu || _filePicker || _menu || self.presentedViewController || !_tabsView.hidden)
@@ -4175,7 +4248,10 @@ static UIImage *YZSuggestionMark(void) {
         [tab discardSuspendedCore];
         [tab dropThumbnailFromMemory];
     }
-    [_tabsView refreshThumbnails];
+    if (_tabsView.hidden)
+        [_tabsView releaseThumbnails];
+    else
+        [_tabsView refreshThumbnails];
     if (_core) {
         yozora_release_memory_async();
     }

@@ -169,6 +169,8 @@ static const CGFloat YZMenuPadding = 8;
     [UIView animateWithDuration:[YZTheme animationsEnabled] ? 0.25 : 0 animations:^{ self.backgroundColor = scrim; } completion:^(BOOL finished) {
         (void)finished;
         [scrim release];
+        // on a small phone half of the rows are below the edge
+        [(UIScrollView *)[_panel viewWithTag:9] flashScrollIndicators];
     }];
     _panel.alpha = 0;
     // the flat design opens a menu the way ios 7 does, from just under its size, where the modern one grows from a point

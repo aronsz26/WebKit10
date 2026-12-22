@@ -442,6 +442,15 @@ static void YZPlaceView(UIView *view, CGRect frame) {
     }
 }
 
+- (void)releaseThumbnails {
+    if (!self.hidden)
+        return;
+    for (YZTabCard *card in _cards)
+        [card removeFromSuperview];
+    [_cards release];
+    _cards = nil;
+}
+
 - (void)newTabPressed { [_delegate tabsViewDidRequestNewTab:self]; }
 - (void)donePressed {
     if ([self showsStack] && !_stack.hidden)
