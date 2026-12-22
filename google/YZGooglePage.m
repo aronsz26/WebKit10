@@ -1500,7 +1500,8 @@ static int YZErrorCode(yozora_page_error error) {
     [controller shutDown];
     unsigned mediaID = controller.mediaID;
     _leavingVideo = mediaID;
-    [[self root] dismissViewControllerAnimated:animated completion:^{
+    // the page is out of the window while the video covers it, so ask the video who showed it
+    [controller.presentingViewController dismissViewControllerAnimated:animated completion:^{
         if (_leavingVideo == mediaID)
             _leavingVideo = 0;
         [controller release];
