@@ -93,6 +93,10 @@ static CADisplayLink *YZLink;
     BOOL _shown;
     BOOL _hasScene;
     BOOL _parked;
+    BOOL _parking;
+    // what waits for the core that is being made
+    void (^_pending)(void);
+    BOOL _creating;
     CFTimeInterval _parkedAt;
     CFTimeInterval _lastScene;
     CFTimeInterval _lastPicture;
@@ -141,6 +145,7 @@ static CADisplayLink *YZLink;
 - (void)show;
 - (void)hide;
 - (void)destroyCore;
+- (void)takeCore:(yozora_core *)core;
 - (void)wake;
 - (void)dismissVideoAnimated:(BOOL)animated;
 - (void)finishLoadingFailed:(BOOL)failed;
@@ -160,7 +165,7 @@ static CADisplayLink *YZLink;
 - (BOOL)busy;
 @end
 
-enum { YZAlertAuth = 1, YZAlertPlace, YZAlertScripts, YZAlertFailure };
+enum { YZAlertAuth = 1, YZAlertPlace, YZAlertScripts, YZAlertFailure, YZAlertScript };
 
 #pragma mark the pages of the process
 
@@ -226,6 +231,7 @@ static void YZStartEngine(void) {
     if (started)
         return;
     started = YES;
+    yozora_dialogs_enable(1);
     char error[256] = { 0 };
     if (YZEnsureFolder(YZSafariData) && !yozora_set_site_data([YZSafariData fileSystemRepresentation], error, sizeof error))
         NSLog(@"webkit6: cookies are kept in memory only: %s", error);
@@ -421,21 +427,56 @@ static void YZStartEngine(void) {
     _current = current - first;
 }
 
-- (BOOL)takeCore:(yozora_core *)core {
-    if (_core)
-        return YES;
-    YZApplySettings();
-    if (!core) {
-        char error[256] = { 0 };
-        core = yozora_core_create([[YZSafariResources stringByAppendingPathComponent:@"fonts"] fileSystemRepresentation],
-                                  [[YZCertificates rootsPath] fileSystemRepresentation], error, sizeof error);
-        if (!core) {
-            NSLog(@"webkit6: no core: %s", error);
-            return NO;
-        }
+// the core thread may be busy with another page, so the core is made in the background and the work runs when it is there
+- (void)withCore:(void (^)(void))work {
+    if (_core) {
+        work();
+        return;
     }
+    // a switch to private browsing lets go of every page, so it comes before this one waits
+    YZApplySettings();
+    [_pending release];
+    _pending = [work copy];
+    if (_creating)
+        return;
+    _creating = YES;
+    NSString *fonts = [YZSafariResources stringByAppendingPathComponent:@"fonts"], *roots = [YZCertificates rootsPath];
+    [self retain];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+        char error[256] = { 0 };
+        yozora_core *core = yozora_core_create([fonts fileSystemRepresentation], [roots fileSystemRepresentation], error, sizeof error);
+        if (!core)
+            NSLog(@"webkit6: no core: %s", error);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self coreMade:core];
+            [self release];
+        });
+        [pool drain];
+    });
+}
+
+- (void)coreMade:(yozora_core *)core {
+    _creating = NO;
+    void (^work)(void) = [_pending autorelease];
+    _pending = nil;
+    if (!core) {
+        if (work && _loading)
+            [self finishLoadingFailed:YES];
+        return;
+    }
+    // the tab was closed or got a page of its own meanwhile
+    if (!work || _core) {
+        yozora_core_destroy_async(core);
+        return;
+    }
+    [self takeCore:core];
+    work();
+}
+
+- (void)takeCore:(yozora_core *)core {
     _core = core;
-    _parked = NO;
+    _parked = _parking = NO;
     // a new tab slides in before it is shown, it does not rest yet
     _parkedAt = CACurrentMediaTime();
     _hasScene = NO;
@@ -445,10 +486,10 @@ static void YZStartEngine(void) {
     _view.core = _core;
     [self seedHistory];
     [self layout];
-    return YES;
 }
 
 - (void)closeQuestions {
+    yozora_core_drop_dialog(_core);
     _alert.delegate = nil;
     [_alert dismissWithClickedButtonIndex:_alert.cancelButtonIndex animated:NO];
     [_alert release];
@@ -473,6 +514,12 @@ static void YZStartEngine(void) {
 }
 
 - (void)destroyCore {
+    if (_pending) {
+        [_pending release];
+        _pending = nil;
+        if (_loading)
+            [self finishLoadingFailed:NO];
+    }
     if (!_core)
         return;
     [self closeQuestions];
@@ -537,16 +584,16 @@ static void YZStartEngine(void) {
 }
 
 - (void)loadURL:(NSURL *)url {
-    if (![self takeCore:NULL])
-        return;
     _restoreScroll = 0;
-    [self wake];
-    char error[256] = { 0 };
     [self tellLoading:url];
-    if (!yozora_core_load(_core, [[url absoluteString] UTF8String], error, sizeof error)) {
-        [self finishLoadingFailed:YES];
-        [self tell:YZTCore([NSString stringWithUTF8String:error])];
-    }
+    [self withCore:^{
+        [self wake];
+        char error[256] = { 0 };
+        if (!yozora_core_load(_core, [[url absoluteString] UTF8String], error, sizeof error)) {
+            [self finishLoadingFailed:YES];
+            [self tell:YZTCore([NSString stringWithUTF8String:error])];
+        }
+    }];
 }
 
 - (void)goToItem:(id)item {
@@ -563,17 +610,18 @@ static void YZStartEngine(void) {
         _restoreScroll = (int)index == current ? scroll : 0;
         YZWebLock();
         [[[[_document browserView] webView] backForwardList] goToItem:item];
-        if (![self takeCore:NULL])
-            return;
-        entry = _current;
     } else
         _restoreScroll = 0;
-    [self wake];
     [self tellLoading:[NSURL URLWithString:[item URLString]]];
-    yozora_core_go(_core, entry - _current);
+    [self withCore:^{
+        [self wake];
+        yozora_core_go(_core, reachable ? entry - _current : 0);
+    }];
 }
 
 - (void)reload {
+    if (_pending)
+        return;
     if (!_core) {
         int current;
         NSArray *items = [self itemsOfListWithCurrent:&current];
@@ -589,6 +637,8 @@ static void YZStartEngine(void) {
 - (void)stop {
     if (_core)
         yozora_core_stop(_core);
+    else
+        [self destroyCore];
 }
 
 - (void)runBookmarklet:(NSString *)source {
@@ -806,24 +856,36 @@ static void YZStartEngine(void) {
 }
 
 - (void)wake {
-    if (!_parked || !_core)
+    if ((!_parked && !_parking) || !_core)
         return;
-    _parked = NO;
-    if (!yozora_core_set_suspended(_core, 0)) {
-        [self destroyCore];
-        [self reload];
-    }
+    _parked = _parking = NO;
+    yozora_core_unpark(_core);
 }
 
-// a tab that is not seen rests, and the oldest ones give their memory back: a phone with 512 MB keeps one besides the open page
-- (void)parkAtTime:(CFTimeInterval)time {
-    if (_parked || time - _parkedAt < 1)
+- (void)tryToPark:(CFTimeInterval)time {
+    if (time - _parkedAt < 1)
         return;
     _parkedAt = time;
     yozora_load_state state = yozora_core_state(_core);
     if (state == YOZORA_LOAD_LOADING || (_popup && state == YOZORA_LOAD_IDLE))
         return;
-    _parked = yozora_core_set_suspended(_core, 1) != 0;
+    _parking = YES;
+    yozora_core_park(_core);
+}
+
+// a tab that is not seen rests, and the oldest ones give their memory back: a phone with 512 MB keeps one besides the open page
+- (void)parkAtTime:(CFTimeInterval)time {
+    if (_parked)
+        return;
+    if (!_parking) {
+        [self tryToPark:time];
+        return;
+    }
+    int parked = yozora_core_parked(_core);
+    if (!parked)
+        return;
+    _parking = NO;
+    _parked = parked > 0;
     if (!_parked) {
         [self destroyCore];
         return;
@@ -879,8 +941,11 @@ static void YZStartEngine(void) {
 - (void)pumpAtTime:(CFTimeInterval)time {
     if (!_core)
         return;
-    if (!_shown)
+    if (!_shown) {
+        // nobody sees its question, and the script that asks holds up the other tabs
+        yozora_core_drop_dialog(_core);
         [self parkAtTime:time];
+    }
     if (!_core || _parked)
         return;
     [[self retain] autorelease];
@@ -1029,6 +1094,8 @@ static void YZStartEngine(void) {
         yozora_core_geolocation_answer(_core, _alertID, confirmed);
     else if (_core && _alertKind == YZAlertScripts && confirmed)
         [self toggleLargeScripts];
+    else if (_core && _alertKind == YZAlertScript)
+        yozora_core_answer_dialog(_core, _alertID, confirmed || alert.numberOfButtons == 1, alert.alertViewStyle == UIAlertViewStylePlainTextInput ? [[[alert textFieldAtIndex:0] text] UTF8String] : NULL);
     [_alert autorelease];
     _alert = nil;
 }
@@ -1074,6 +1141,20 @@ static void YZStartEngine(void) {
         yozora_core_notification_answer(_core, notification.id, 0);
     if (_alert || _sheet || _control || _picker || [self root].presentedViewController)
         return;
+    yozora_dialog dialog;
+    if (yozora_core_take_dialog(_core, &dialog)) {
+        _alertID = dialog.id;
+        _alertKind = YZAlertScript;
+        BOOL alone = dialog.kind == YOZORA_DIALOG_ALERT;
+        _alert = [[UIAlertView alloc] initWithTitle:[NSString stringWithUTF8String:dialog.host] message:[NSString stringWithUTF8String:dialog.message] delegate:self
+                                  cancelButtonTitle:YZSafariText(alone ? @"OK" : @"Cancel") otherButtonTitles:alone ? nil : YZSafariText(@"OK"), nil];
+        if (dialog.kind == YOZORA_DIALOG_PROMPT) {
+            _alert.alertViewStyle = UIAlertViewStylePlainTextInput;
+            [_alert textFieldAtIndex:0].text = [NSString stringWithUTF8String:dialog.value];
+        }
+        [_alert show];
+        return;
+    }
     yozora_auth_request auth;
     if (yozora_core_take_auth(_core, &auth)) {
         _alertID = auth.id;

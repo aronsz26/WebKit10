@@ -113,6 +113,10 @@ void yozora_core_destroy_async(yozora_core *core);
    load, media, popup, authentication question or open indexeddb connection or request prevents it. waits for
    the core thread, repeated suspend and resume calls do not nest */
 int yozora_core_set_suspended(yozora_core *core, int suspended);
+/* the same without waiting: parked is 0 until the core thread came to it, then 1, or -1 when the page cannot rest */
+void yozora_core_park(yozora_core *core);
+int yozora_core_parked(yozora_core *core);
+void yozora_core_unpark(yozora_core *core);
 /* a user-opened window, with its opener kept by WebCore. the caller owns it and must destroy it */
 yozora_core *yozora_core_take_popup(yozora_core *core);
 /* a link the page wants another app to open, set by a tap, a click handler or a link the person followed. copies
@@ -500,6 +504,23 @@ typedef struct {
 } yozora_auth_request;
 int yozora_core_take_auth(yozora_core *core, yozora_auth_request *out);
 void yozora_core_auth_respond(yozora_core *core, unsigned id, const char *user, const char *password);
+
+/* alert, confirm and prompt of a script. the core thread waits for the answer, so every page stands still until it comes.
+   without yozora_dialogs_enable nobody is asked and the script gets a no */
+enum { YOZORA_DIALOG_ALERT, YOZORA_DIALOG_CONFIRM, YOZORA_DIALOG_PROMPT };
+typedef struct {
+    unsigned id;
+    int kind;
+    char host[256];
+    char message[4096];
+    char value[1024];
+} yozora_dialog;
+void yozora_dialogs_enable(int enabled);
+int yozora_core_take_dialog(yozora_core *core, yozora_dialog *out);
+/* text is what was typed for a prompt */
+void yozora_core_answer_dialog(yozora_core *core, unsigned id, int accepted, const char *text);
+/* says no to whatever the page asks, also when it was not taken yet */
+void yozora_core_drop_dialog(yozora_core *core);
 
 /* geolocation. a page that asks for the position puts a question here (its origin address), the interface
    answers with yozora_core_geolocation_answer and, while yozora_core_geolocation_wanted says 1, runs the

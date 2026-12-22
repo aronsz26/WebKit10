@@ -846,6 +846,11 @@
       "path": "Source/WebCore/loader/EmptyFrameLoaderClient.h",
       "before": "3aa8e08d8db1613608e39ef52389fdeedad43282294dd107b98a6712429482b2",
       "after": "157b962d25042b9008121166635534ba9b00742a88889cc04524e9b77a955776"
+    },
+    {
+      "path": "Source/WebCore/loader/EmptyClients.h",
+      "before": "3cfdc1e3212982e3e202af16e9c3e5909d41f274b5a48ae22259672a0db32528",
+      "after": "a20d0c38b21121d40abe8cf1b00385f31ca70358012c679092029f8878e24294"
     }
   ]
 }

@@ -767,8 +767,10 @@ static void core_destroy(yozora_core* core)
 // leaving a page that holds the core thread (new address, back, reload, stop, closing the tab) ends its
 // script before the time limit of YozoraScriptLimits.cpp does: the request would wait behind the script for ever and a blocked call would
 // hold the interface until the system ends the app
+static void end_dialog(yozora_core*, unsigned id, bool accepted, const char* text);
 static void free_stuck_script()
 {
+    end_dialog(nullptr, 0, false, nullptr);
     if (yozora_core_stalled_ms() > 2000)
         yozora_stop_scripts();
 }
@@ -789,54 +791,73 @@ extern "C" void yozora_core_destroy_async(yozora_core* core)
         YozoraCoreThread::post([core] { core_destroy(core); });
 }
 
+static bool suspend_now(yozora_core* core, bool suspend)
+{
+    if (core->suspended == suspend)
+        return true;
+    if (suspend) {
+        pthread_mutex_lock(&core->lock);
+        bool waiting = core->shared.popup || !core->shared.auth_requests.empty() || !core->shared.media.empty()
+            || !core->shared.choices.empty() || !core->shared.files.empty() || !core->shared.dates.empty() || !core->shared.colors.empty()
+            || core->shared.external_pending || core->shared.loads_requested != core->shared.loads_started;
+        pthread_mutex_unlock(&core->lock);
+        // a link held for the apps would stay unanswered in a parked page
+        if (core->state != YOZORA_LOAD_COMPLETE || waiting || core->external_decision || !core->auth_waiting.empty() || !core->choice_waiting.empty() || !core->file_waiting.empty()
+            || !core->date_waiting.empty() || !core->multi_waiting.empty() || !core->color_waiting.empty() || core->page->mediaPlaybackExists())
+            return false;
+        // transaction and version-change callbacks cannot release shared database locks while suspended
+        if (YozoraIDB::hasOpenDatabases())
+            return false;
+        core->suspended = true;
+        core->page->setDefersLoading(true);
+        core->page->setIsVisible(false);
+        core->page->setIsInWindow(false);
+        core->page->focusController().setFocused(false);
+        core->page->focusController().setActive(false);
+        core->page->suspendActiveDOMObjectsAndAnimations();
+        core->raster->reset();
+        core->recorded_scene.reset();
+        yozoraPurgeScene(core->graphics_root.get());
+    } else {
+        core->suspended = false;
+        core->page->setIsInWindow(true);
+        core->page->setIsVisible(true);
+        core->page->focusController().setActive(true);
+        core->page->focusController().setFocused(true);
+        core->page->resumeActiveDOMObjectsAndAnimations();
+        core->page->setDefersLoading(false);
+        core->dirty = true;
+        core->rendering = true;
+    }
+    return true;
+}
+
 extern "C" int yozora_core_set_suspended(yozora_core* core, int suspended)
 {
     if (!core)
         return 0;
     bool accepted = false;
-    YozoraCoreThread::call([&] {
-        bool suspend = suspended != 0;
-        if (core->suspended == suspend) {
-            accepted = true;
-            return;
-        }
-        if (suspend) {
-            pthread_mutex_lock(&core->lock);
-            bool waiting = core->shared.popup || !core->shared.auth_requests.empty() || !core->shared.media.empty()
-                || !core->shared.choices.empty() || !core->shared.files.empty() || !core->shared.dates.empty() || !core->shared.colors.empty()
-                || core->shared.external_pending || core->shared.loads_requested != core->shared.loads_started;
-            pthread_mutex_unlock(&core->lock);
-            // a link held for the apps would stay unanswered in a parked page
-            if (core->state != YOZORA_LOAD_COMPLETE || waiting || core->external_decision || !core->auth_waiting.empty() || !core->choice_waiting.empty() || !core->file_waiting.empty()
-                || !core->date_waiting.empty() || !core->multi_waiting.empty() || !core->color_waiting.empty() || core->page->mediaPlaybackExists())
-                return;
-            // transaction and version-change callbacks cannot release shared database locks while suspended
-            if (YozoraIDB::hasOpenDatabases())
-                return;
-            core->suspended = true;
-            core->page->setDefersLoading(true);
-            core->page->setIsVisible(false);
-            core->page->setIsInWindow(false);
-            core->page->focusController().setFocused(false);
-            core->page->focusController().setActive(false);
-            core->page->suspendActiveDOMObjectsAndAnimations();
-            core->raster->reset();
-            core->recorded_scene.reset();
-            yozoraPurgeScene(core->graphics_root.get());
-        } else {
-            core->suspended = false;
-            core->page->setIsInWindow(true);
-            core->page->setIsVisible(true);
-            core->page->focusController().setActive(true);
-            core->page->focusController().setFocused(true);
-            core->page->resumeActiveDOMObjectsAndAnimations();
-            core->page->setDefersLoading(false);
-            core->dirty = true;
-            core->rendering = true;
-        }
-        accepted = true;
-    });
+    YozoraCoreThread::call([&] { accepted = suspend_now(core, suspended != 0); });
     return accepted;
+}
+
+extern "C" void yozora_core_park(yozora_core* core)
+{
+    if (!core)
+        return;
+    core->parked = 0;
+    YozoraCoreThread::post([core] { core->parked = suspend_now(core, true) ? 1 : -1; });
+}
+
+extern "C" int yozora_core_parked(yozora_core* core)
+{
+    return core ? core->parked.load() : -1;
+}
+
+extern "C" void yozora_core_unpark(yozora_core* core)
+{
+    if (core)
+        YozoraCoreThread::post([core] { suspend_now(core, false); });
 }
 
 static int64_t now_ms()
@@ -2350,6 +2371,100 @@ extern "C" void yozora_core_auth_respond(yozora_core* core, unsigned id, const c
         core->auth_waiting.erase(found);
         answer(WTF::move(credentials));
     });
+}
+
+// scripts run on one thread, so only one dialog can be open
+static pthread_mutex_t dialog_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t dialog_answered = PTHREAD_COND_INITIALIZER;
+static bool dialogs_enabled;
+static yozora_core* dialog_core;
+static yozora_dialog dialog;
+static bool dialog_taken;
+static bool dialog_accepted;
+static std::string dialog_text;
+
+extern "C" void yozora_dialogs_enable(int enabled)
+{
+    pthread_mutex_lock(&dialog_lock);
+    dialogs_enabled = enabled != 0;
+    pthread_mutex_unlock(&dialog_lock);
+}
+
+static void copy_text(char* out, size_t capacity, const String& text)
+{
+    // cut by characters, half a character would make the whole text unreadable for the interface
+    std::snprintf(out, capacity, "%s", text.left((capacity - 1) / 4).utf8().data());
+}
+
+bool core_ask(yozora_core& core, LocalFrame& frame, int kind, const String& message, const String& value, String& result)
+{
+    // a page that asks again and again would never let the person leave
+    auto now = MonotonicTime::now();
+    if (now - core.dialogs_since > 10_s) {
+        core.dialogs_since = now;
+        core.dialogs = 0;
+    }
+    if (core.suspended || ++core.dialogs > 5)
+        return false;
+    RefPtr document = frame.document();
+    pthread_mutex_lock(&dialog_lock);
+    if (!dialogs_enabled) {
+        pthread_mutex_unlock(&dialog_lock);
+        return false;
+    }
+    dialog.id = dialog.id + 1;
+    dialog.kind = kind;
+    copy_text(dialog.host, sizeof(dialog.host), document ? document->securityOrigin().host() : String());
+    copy_text(dialog.message, sizeof(dialog.message), message);
+    copy_text(dialog.value, sizeof(dialog.value), value);
+    dialog_taken = dialog_accepted = false;
+    dialog_text.clear();
+    dialog_core = &core;
+    while (dialog_core)
+        pthread_cond_wait(&dialog_answered, &dialog_lock);
+    bool accepted = dialog_accepted;
+    if (accepted && kind == YOZORA_DIALOG_PROMPT)
+        result = String::fromUTF8(dialog_text.c_str());
+    pthread_mutex_unlock(&dialog_lock);
+    return accepted;
+}
+
+extern "C" int yozora_core_take_dialog(yozora_core* core, yozora_dialog* out)
+{
+    if (!core || !out)
+        return 0;
+    pthread_mutex_lock(&dialog_lock);
+    bool take = dialog_core == core && !dialog_taken;
+    if (take) {
+        *out = dialog;
+        dialog_taken = true;
+    }
+    pthread_mutex_unlock(&dialog_lock);
+    return take ? 1 : 0;
+}
+
+static void end_dialog(yozora_core* core, unsigned id, bool accepted, const char* text)
+{
+    pthread_mutex_lock(&dialog_lock);
+    if (dialog_core && (!core || dialog_core == core) && (!id || dialog.id == id)) {
+        dialog_accepted = accepted;
+        dialog_text = text ? text : "";
+        dialog_core = nullptr;
+        pthread_cond_signal(&dialog_answered);
+    }
+    pthread_mutex_unlock(&dialog_lock);
+}
+
+extern "C" void yozora_core_answer_dialog(yozora_core* core, unsigned id, int accepted, const char* text)
+{
+    if (core)
+        end_dialog(core, id, accepted != 0, text);
+}
+
+extern "C" void yozora_core_drop_dialog(yozora_core* core)
+{
+    if (core)
+        end_dialog(core, 0, false, nullptr);
 }
 
 extern "C" void yozora_core_select_clear(yozora_core* core)

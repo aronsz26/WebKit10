@@ -364,6 +364,20 @@ public:
         std::snprintf(buffer, sizeof(buffer), "%s: %s (%s:%u)", names[std::min<size_t>(static_cast<size_t>(level), 4)], text.data(), where.data(), line);
         yozora_core_console(m_core, buffer);
     }
+    void runJavaScriptAlert(LocalFrame& frame, const String& message) final
+    {
+        String unused;
+        core_ask(m_core, frame, YOZORA_DIALOG_ALERT, message, { }, unused);
+    }
+    bool runJavaScriptConfirm(LocalFrame& frame, const String& message) final
+    {
+        String unused;
+        return core_ask(m_core, frame, YOZORA_DIALOG_CONFIRM, message, { }, unused);
+    }
+    bool runJavaScriptPrompt(LocalFrame& frame, const String& message, const String& value, String& result) final
+    {
+        return core_ask(m_core, frame, YOZORA_DIALOG_PROMPT, message, value, result);
+    }
     void invalidateContentsForSlowScroll(const IntRect&) final
     {
         m_core.dirty = true;

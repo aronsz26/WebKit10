@@ -130,6 +130,9 @@ struct yozora_core {
     // a media element got or lost its stream, or showed its first picture: the video places are published again at the next pass
     bool media_dirty { false };
     bool suspended { false };
+    std::atomic<int> parked { 0 };
+    unsigned dialogs { 0 };
+    MonotonicTime dialogs_since;
 
     pthread_mutex_t lock;
     struct Shared {
@@ -233,6 +236,8 @@ class ResourceRequest;
 }
 
 void yozora_core_console(yozora_core&, const std::string&);
+// core thread: waits until the person answered a dialog of the page
+bool core_ask(yozora_core&, WebCore::LocalFrame&, int kind, const WTF::String& message, const WTF::String& value, WTF::String& result);
 // core thread only: the core has not been destroyed
 bool yozora_core_is_live(yozora_core*);
 void yozora_for_each_core(const std::function<void(yozora_core&)>&);

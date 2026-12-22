@@ -233,3 +233,18 @@
  };
  
  } // namespace WebCore
+--- a/Source/WebCore/loader/EmptyClients.h
++++ b/Source/WebCore/loader/EmptyClients.h
+@@ -96,9 +96,9 @@
+     void rootFrameAdded(const LocalFrame&) final { }
+     void rootFrameRemoved(const LocalFrame&) final { }
+ 
+-    void runJavaScriptAlert(LocalFrame&, const String&) final { }
+-    bool runJavaScriptConfirm(LocalFrame&, const String&) final { return false; }
+-    bool runJavaScriptPrompt(LocalFrame&, const String&, const String&, String&) final { return false; }
++    void runJavaScriptAlert(LocalFrame&, const String&) override { }
++    bool runJavaScriptConfirm(LocalFrame&, const String&) override { return false; }
++    bool runJavaScriptPrompt(LocalFrame&, const String&, const String&, String&) override { return false; }
+ 
+     RefPtr<PopupMenu> createPopupMenu(PopupMenuClient&) const override;
+     RefPtr<SearchPopupMenu> createSearchPopupMenu(PopupMenuClient&) const final;
