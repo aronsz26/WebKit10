@@ -188,6 +188,7 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
 @implementation YZGooglePage
 @synthesize active = _active;
 @synthesize loading = _loading;
+@synthesize sizing = _syncing;
 
 + (BOOL)handlesURL:(NSURL *)url {
     NSString *scheme = [[url scheme] lowercaseString];

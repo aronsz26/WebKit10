@@ -18,6 +18,8 @@
 /* the view shows this page and not the one of the system */
 @property(nonatomic, readonly) BOOL active;
 @property(nonatomic, readonly) BOOL loading;
+/* the page itself sets the size of the scroll view right now */
+@property(nonatomic, readonly) BOOL sizing;
 - (void)loadRequest:(NSURLRequest *)request;
 - (void)loadHTML:(NSString *)html address:(NSURL *)url;
 /* the view goes back to the engine of the system */

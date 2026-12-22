@@ -120,6 +120,14 @@ static void new_dealloc(UIWebView *self, SEL _cmd) {
     [YZGooglePage webViewGoes:self];
     old_dealloc(self, _cmd);
 }
+// under a finger the empty view of the system puts its own height here, the page then bounces back to its top
+static void (*old_contentSize)(id, SEL, CGSize);
+static void new_contentSize(UIScrollView *self, SEL _cmd, CGSize size) {
+    UIView *web = self.superview;
+    YZGooglePage *page = [web isKindOfClass:[UIWebView class]] ? YZActive((UIWebView *)web) : nil;
+    if (!page || page.sizing)
+        old_contentSize(self, _cmd, size);
+}
 // settings, privacy, browsing: clear third party cookies
 static void (*old_cookiesCleared)(id, SEL);
 static void new_cookiesCleared(id self, SEL _cmd) {
@@ -153,6 +161,7 @@ __attribute__((visibility("default"))) void webkit6_google_start(void) {
     YZTake(request, "request");
     YZTake(evaluate, "stringByEvaluatingJavaScriptFromString:");
     YZTake(dealloc, "dealloc");
+    old_contentSize = (__typeof__(old_contentSize))YZHook(@"_UIWebViewScrollView", @"setContentSize:", (IMP)new_contentSize);
     old_cookiesCleared = (__typeof__(old_cookiesCleared))YZHook(@"GMOSearchDomainManager", @"cookiesCleared", (IMP)new_cookiesCleared);
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:[YZGoogleWatcher class] selector:@selector(memory) name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
