@@ -58,13 +58,20 @@ static CADisplayLink *YZLink;
     BOOL _creating;
     BOOL _parked;
     BOOL _parking;
-    // the memory went to someone else, the page is loaded again when it is seen
+    // the memory went to someone else, the page is loaded again when it is seen and gets its history back
     BOOL _dropped;
+    NSArray *_kept;
+    int _keptPlace;
     CFTimeInterval _parkedAt;
     CFTimeInterval _lastScene;
     CGSize _coreSize;
     float _coreRaster;
     int _restoreScroll;
+    // the core loads a page again on the way back, so the rows it was left at are kept here, by place in the history
+    NSMutableDictionary *_rows;
+    int _place;
+    int _goingTo;
+    BOOL _committed;
     // the first row of the page and where the core was sent last
     int _top;
     int _coreY;
@@ -80,6 +87,9 @@ static CADisplayLink *YZLink;
     NSString *_agreed;
     NSString *_url;
     NSString *_title;
+    // a picture search goes out under another address, the app keeps the one it asked for and marks its tab by it
+    NSString *_asked;
+    NSString *_askedURL;
     unsigned _historySerial;
     // the app wiped the page, the old picture does not come back
     BOOL _wiped;
@@ -204,6 +214,8 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     [[NSFileManager defaultManager] removeItemAtPath:files error:NULL];
     yozora_downloads_set_directory([files fileSystemRepresentation]);
     [YZSettings applyToCore];
+    // the viewer of the picture search is one large script
+    yozora_large_scripts_set_site("www.google.com", 1);
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     [center addObserver:[YZGoogleLink class] selector:@selector(keyboardShown:) name:UIKeyboardWillShowNotification object:nil];
     [center addObserver:[YZGoogleLink class] selector:@selector(keyboardHidden:) name:UIKeyboardWillHideNotification object:nil];
@@ -332,6 +344,10 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     [_view release];
     [_scroll release];
     [_agreed release];
+    [_rows release];
+    [_kept release];
+    [_asked release];
+    [_askedURL release];
     [_url release];
     [_title release];
     [_sheetLink release];
@@ -387,6 +403,7 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     _core = core;
     _parked = _parking = _dropped = NO;
     _state = YOZORA_LOAD_IDLE;
+    _committed = NO;
     _historySerial = yozora_core_history_serial(core);
     _coreSize = CGSizeZero;
     _coreY = 0;
@@ -449,6 +466,15 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     if (!_core || _loading || !_url)
         return;
     _dropped = YES;
+    int size = 64 * 1024;
+    NSMutableData *list = [NSMutableData dataWithLength:size];
+    int count = yozora_core_history(_core, [list mutableBytes], size, &_keptPlace);
+    NSMutableArray *kept = [NSMutableArray array];
+    const char *text = [list bytes], *end = text + size;
+    for (int i = 0; i < count && text < end; ++i, text += strlen(text) + 1)
+        [kept addObject:[NSString stringWithUTF8String:text]];
+    [_kept release];
+    _kept = [kept retain];
     [self destroyCore];
 }
 
@@ -549,6 +575,9 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
 - (void)beginWith:(NSURLRequest *)request work:(BOOL (^)(void))work {
     [self activate];
     _dropped = NO;
+    [_asked release];
+    [_askedURL release];
+    _asked = _askedURL = nil;
     unsigned load = ++_loads;
     work = [[work copy] autorelease];
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -567,10 +596,39 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     });
 }
 
+// google answers a picture search that names this app with an error 400, the same search without the name is the page every browser gets
+static BOOL YZPictureSearch(NSURL *url) {
+    return [[url host] hasPrefix:@"www.google."] && [[url path] isEqualToString:@"/search"] &&
+        ([[url query] rangeOfString:@"tbm=isch"].length || [[url query] rangeOfString:@"udm=2"].length);
+}
+
+static NSString *YZQueryValue(NSURL *url, NSString *name) {
+    for (NSString *part in [[url query] componentsSeparatedByString:@"&"]) {
+        if ([part hasPrefix:name])
+            return [[[part substringFromIndex:[name length]] stringByReplacingOccurrencesOfString:@"+" withString:@" "] stringByReplacingPercentEscapesUsingEncoding:NSUTF8StringEncoding];
+    }
+    return nil;
+}
+
+static NSString *YZAddress(NSURL *url) {
+    if (!YZPictureSearch(url))
+        return [url absoluteString];
+    NSMutableArray *kept = [NSMutableArray array];
+    for (NSString *part in [[url query] componentsSeparatedByString:@"&"]) {
+        if (![part isEqualToString:@"client=mobilesearchapp"] && ![part isEqualToString:@"source=mobilesearchapp"])
+            [kept addObject:part];
+    }
+    return [NSString stringWithFormat:@"%@://%@/search?%@", [url scheme], [url host], [kept componentsJoinedByString:@"&"]];
+}
+
 - (void)loadRequest:(NSURLRequest *)request {
     [self beginWith:request work:^BOOL {
         char error[256] = { 0 };
-        return yozora_core_load(_core, [[[request URL] absoluteString] UTF8String], error, sizeof error) != 0;
+        NSString *address = YZAddress([request URL]);
+        [self setAgreed:address];
+        if (![address isEqualToString:[[request URL] absoluteString]])
+            _asked = [[[request URL] absoluteString] copy];
+        return yozora_core_load(_core, [address UTF8String], error, sizeof error) != 0;
     }];
 }
 
@@ -591,7 +649,17 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
     [self withCore:^{
         char error[256] = { 0 };
         _restoreScroll = scroll;
-        yozora_core_load(_core, [address UTF8String], error, sizeof error);
+        int count = (int)[_kept count];
+        if (count && _keptPlace >= 0 && _keptPlace < count) {
+            const char **list = malloc(count * sizeof *list);
+            for (int i = 0; i < count; ++i)
+                list[i] = [[_kept objectAtIndex:i] UTF8String];
+            yozora_core_seed_history(_core, list, count, _keptPlace);
+            free(list);
+            _place = _keptPlace;
+            yozora_core_go(_core, 0);
+        } else
+            yozora_core_load(_core, [address UTF8String], error, sizeof error);
     }];
 }
 
@@ -624,18 +692,37 @@ static NSError *YZError(int code, NSString *url, NSString *text) {
 
 - (BOOL)canGo:(int)offset {
     if (!_core)
-        return NO;
+        return _dropped && _keptPlace + offset >= 0 && _keptPlace + offset < (int)[_kept count];
     return offset < 0 ? yozora_core_can_go_back(_core) != 0 : yozora_core_can_go_forward(_core) != 0;
 }
 
 - (void)go:(int)offset {
     if (![self canGo:offset])
         return;
+    if (!_core) {
+        _keptPlace += offset;
+        NSNumber *row = [_rows objectForKey:[NSNumber numberWithInt:_keptPlace]];
+        _restoreScroll = [row intValue];
+        [_url release];
+        _url = [[_kept objectAtIndex:_keptPlace] retain];
+        [self loadAgain];
+        return;
+    }
     [self wake];
+    _goingTo = _place + offset;
     offset < 0 ? yozora_core_back(_core) : yozora_core_forward(_core);
 }
 
-- (NSURLRequest *)request { return [self requestForAddress:_url]; }
+// what the app knows the page by
+- (NSString *)address {
+    if (!_askedURL)
+        return _url;
+    // the page writes itself other addresses for the same search
+    NSURL *now = [NSURL URLWithString:_url];
+    return YZPictureSearch(now) && [YZQueryValue(now, @"q=") isEqualToString:YZQueryValue([NSURL URLWithString:_askedURL], @"q=")] ? _asked : _url;
+}
+
+- (NSURLRequest *)request { return [self requestForAddress:[self address]]; }
 
 static NSString *YZJSONText(NSString *text) {
     NSMutableString *safe = [NSMutableString stringWithString:text ? text : @""];
@@ -653,7 +740,7 @@ static NSString *YZJSONText(NSString *text) {
         return @"";
     // asked twice a second, a busy page would hold the app up each time
     if ([script hasPrefix:@"JSON.stringify({"] && [script rangeOfString:@"window.location.href.replace(window.location.hash, '')"].length && [script rangeOfString:@"document.title"].length) {
-        NSString *address = _url ? _url : @"about:blank";
+        NSString *address = _url ? [self address] : @"about:blank";
         NSRange hash = [address rangeOfString:@"#"];
         if (hash.length)
             address = [address substringToIndex:hash.location];
@@ -715,6 +802,13 @@ static NSString *YZJSONText(NSString *text) {
     CGSize size = _scroll.bounds.size;
     yozora_core_scroll_range(_core, &_top, &bottom);
     CGSize content = CGSizeMake(size.width, bottom - _top + size.height);
+    if (_restoreScroll && (_scroll.dragging || _state == YOZORA_LOAD_FAILED))
+        _restoreScroll = 0;
+    // as soon as the page is long enough, or has all it gets
+    if (_restoreScroll && _committed && (bottom >= _restoreScroll || _state == YOZORA_LOAD_COMPLETE)) {
+        yozora_core_scroll(_core, _restoreScroll - yozora_core_scroll_y(_core));
+        _restoreScroll = 0;
+    }
     int now = yozora_core_scroll_y(_core);
     BOOL jumped = now != _coreY;
     if (!CGSizeEqualToSize(_scroll.contentSize, content)) {
@@ -886,6 +980,25 @@ static int YZErrorCode(yozora_page_error error) {
     }
 }
 
+- (void)tookPlace {
+    int place = -1;
+    char none;
+    yozora_core_history(_core, &none, 1, &place);
+    if (place < 0 || place == _place) {
+        _goingTo = -1;
+        return;
+    }
+    if (!_rows)
+        _rows = [[NSMutableDictionary alloc] init];
+    // the rows are still those of the page before
+    [_rows setObject:[NSNumber numberWithInt:_coreY] forKey:[NSNumber numberWithInt:_place]];
+    NSNumber *row = _goingTo == place ? [_rows objectForKey:[NSNumber numberWithInt:place]] : nil;
+    if (row)
+        _restoreScroll = [row intValue];
+    _place = place;
+    _goingTo = -1;
+}
+
 - (void)followState {
     int before = _state;
     _state = yozora_core_state(_core);
@@ -895,6 +1008,8 @@ static int YZErrorCode(yozora_page_error error) {
     if (committed) {
         _historySerial = serial;
         _wiped = NO;
+        _committed = YES;
+        [self tookPlace];
     }
     // while a page is on its way the address of the core is already the new one
     if ((committed || (_state == YOZORA_LOAD_COMPLETE && _url)) && text && *text && !(_url && !strcmp(text, [_url UTF8String]))) {
@@ -904,6 +1019,8 @@ static int YZErrorCode(yozora_page_error error) {
             _url = [now retain];
         }
     }
+    if (committed && _asked && !_askedURL)
+        _askedURL = [_url copy];
     const char *title = yozora_core_title(_core);
     if (!title)
         title = "";
@@ -930,10 +1047,6 @@ static int YZErrorCode(yozora_page_error error) {
     }
     if (!_core)
         return;
-    if (_restoreScroll && _state == YOZORA_LOAD_COMPLETE) {
-        yozora_core_scroll(_core, _restoreScroll);
-        _restoreScroll = 0;
-    }
     if (_shown && !_reportedEmpty && !_alert && _state == YOZORA_LOAD_COMPLETE && ![YZSettings largeScripts] && yozora_core_empty_page(_core)) {
         _reportedEmpty = YES;
         [self askKind:YZAlertScripts title:[[NSURL URLWithString:_url] host] message:YZText(@"This page stays empty without its large scripts. They need a lot of memory and make the iPhone slow.")
@@ -987,7 +1100,7 @@ static int YZErrorCode(yozora_page_error error) {
 - (UIView *)stage { return [self root].view; }
 
 - (void)followAddress:(NSString *)address kind:(yozora_navigation_kind)kind {
-    if (_agreed && [address isEqualToString:_agreed]) {
+    if ([address isEqualToString:_agreed] || (_asked && !_askedURL && YZPictureSearch([NSURL URLWithString:address]))) {
         yozora_core_answer_external(_core, 0);
         return;
     }
