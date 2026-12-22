@@ -1,13 +1,13 @@
 # contributors
 
-how to build yozora, how to put its engine into your own app, and how to change it without breaking what holds it together. what the engine does is in [README.md](README.md), the details are in [docs/](docs/).
+how to build yozora, how to put its engine into your own app, and how to change it without breaking what holds it together. what the engine does is in [README.md](yozora.md), the details are in [docs/](.).
 
 ## the tree
 
 - `core/core`: the c api (`yozora_core.h`), the core thread, the page client, the loader, cookies, storage, media, the blocker
 - `core/*.c`: portable c99 parts with host tests: navigation, store, address, sign in, playlists, filters, budgets and the like
 - `core/webcore`, `core/webgl`, `core/wasm`, `core/text`, `core/runtime`, `core/darwin`: the platform files webkit asks a port for, the webgl entry points, the webassembly engine, fonts, the own libc++, the darwin sources
-- `core/patches`: changes to webkit itself, pinned by hashes, see [docs/webkit.md](docs/webkit.md)
+- `core/patches`: changes to webkit itself, pinned by hashes, see [docs/webkit.md](webkit.md)
 - `app`: the ios application, uikit, objective-c, manual reference counting
 - `tools`: the headless page runner `yozora-render`, the javascript shell, profilers, the crash symbolizer, asset generators
 - `tests`: c tests, python tests, the scripts that drive a phone
@@ -29,7 +29,7 @@ meow build app --slice arm64  # one slice of the app
 
 a full webcore build takes about 25 minutes with four jobs and about 8 GB of ram. `meow plan NAME` prints the commands and what is stale, `meow why NAME` says what made a step stale, `meow clean NAME` forgets a step.
 
-nothing is read from a fixed path. toolchain, sdks, build trees, source caches and job counts are variables (`YOZORA_TC`, `YOZORA_SDK_V7`, `YOZORA_SDK_V64`, `YOZORA_WEBCORE_IOS_BUILD`, `YOZORA_CORE_CACHE` and the rest), the full list is in [docs/build.md](docs/build.md). a script that needs one and does not find it stops with its name.
+nothing is read from a fixed path. toolchain, sdks, build trees, source caches and job counts are variables (`YOZORA_TC`, `YOZORA_SDK_V7`, `YOZORA_SDK_V64`, `YOZORA_WEBCORE_IOS_BUILD`, `YOZORA_CORE_CACHE` and the rest), the full list is in [docs/build.md](build.md). a script that needs one and does not find it stops with its name.
 
 two things catch people:
 
@@ -46,7 +46,7 @@ the quickest way to see the engine without a phone is the host build of `yozora-
 yozora-render FONT_DIRECTORY CA_BUNDLE URL OUTPUT.png [WIDTH HEIGHT]
 ```
 
-`app/fonts` is the font directory and `app/ca-bundle.crt` the root bundle. it prints the page console, saves a screenshot and, with the `YOZORA_RENDER_*` variables of [docs/debug.md](docs/debug.md), a profile, the downloads and the stored site data. most core tests are scripts around it. `yozora-js` is the javascript shell of the same engine.
+`app/fonts` is the font directory and `app/ca-bundle.crt` the root bundle. it prints the page console, saves a screenshot and, with the `YOZORA_RENDER_*` variables of [docs/debug.md](debug.md), a profile, the downloads and the stored site data. most core tests are scripts around it. `yozora-js` is the javascript shell of the same engine.
 
 ## put the engine into your app
 
@@ -62,7 +62,7 @@ the boundary is `core/core/yozora_core.h`, plain c. one thread inside owns webco
 
 ### sign
 
-the jit needs executable memory. sign the app with `dynamic-codesigning` (`tools/yozora-jit.entitlements`) and leave the jit on. a phone that refuses the mapping runs the assembler interpreter of the same binary, `yozora_jit_info_read` tells which one is running. a default browser also needs `com.apple.developer.web-browser`, see [docs/ui.md](docs/ui.md).
+the jit needs executable memory. sign the app with `dynamic-codesigning` (`tools/yozora-jit.entitlements`) and leave the jit on. a phone that refuses the mapping runs the assembler interpreter of the same binary, `yozora_jit_info_read` tells which one is running. a default browser also needs `com.apple.developer.web-browser`, see [docs/ui.md](ui.md).
 
 ### resources in the bundle
 
@@ -101,15 +101,15 @@ from a display link on the interface thread:
 
 ### private pages
 
-`yozora_set_private_session(1)` before the first private page, `0` once the profile's pages run again, and `yozora_clear_private_session()` when the last private page is gone. no profile page may load while it is on. see [docs/incognito.md](docs/incognito.md).
+`yozora_set_private_session(1)` before the first private page, `0` once the profile's pages run again, and `yozora_clear_private_session()` when the last private page is gone. no profile page may load while it is on. see [docs/incognito.md](incognito.md).
 
 ### from another app
 
-yozora as a program, not a library: it is a default browser (`http`, `https`), and another app can ask it to sign a person in on a site and get the address and the cookies back with `yozora-auth://`, see [docs/signin.md](docs/signin.md).
+yozora as a program, not a library: it is a default browser (`http`, `https`), and another app can ask it to sign a person in on a site and get the address and the cookies back with `yozora-auth://`, see [docs/signin.md](signin.md).
 
 ## how to change things
 
-- start from the doc of the area ([docs/](docs/)), then the header, then the code. `docs/limits.md` lists every bound with the file that holds it
+- start from the doc of the area ([docs/](.)), then the header, then the code. `docs/limits.md` lists every bound with the file that holds it
 - portable logic (parsers, plans, layout maths, protocol state) goes in a c99 file in `core/` with a table driven test in `tests/`, built with `-Wall -Wextra -Werror -pedantic` under asan and ubsan, and listed in `meow.toml` and `core/Core.cmake`. malformed input, empty input, maximum lengths and truncation are part of the test
 - run `meow test` before and after. a change must not move an unrelated expected result
 - the interface (`app/`) is manual reference counting: match `retain`, `release` and `autorelease` deliberately, call `[super dealloc]` last, return to the main thread before touching uikit, give every observer, timer, connection and retained block a teardown. the prefix is `YZ`
