@@ -43,7 +43,7 @@ If Safari crashes three times right after starting, it goes back to Apple's engi
 - Only Safari changes. Mail, the App Store and web views in other apps keep Apple's WebKit
 - Sites that need large scripts stay empty or show placeholders until you allow them
 - Some sites are too big for these phones even then. Discord loads 21 MB of scripts and stays white, the Apple Account page gives up before it is ready
-- A YouTube video needs about 20 seconds to start on the 4S. YouTube players inside other sites are blocked
+- A YouTube video needs about 20 seconds to start on the 4S. After about a minute YouTube holds it back, it stands for up to half a minute and then goes on. YouTube players inside other sites are blocked
 - Reader does not work
 - "Clear Cookies and Data" in Apple's Safari settings does not clear the new engine. Its data is in `/private/var/lib/webkit6/data`
 - After a fast scroll the page can stay white for a moment
