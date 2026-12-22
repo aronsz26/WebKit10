@@ -94,6 +94,7 @@ static CADisplayLink *YZLink;
     BOOL _hasScene;
     BOOL _parked;
     BOOL _parking;
+    BOOL _dropped;
     // what waits for the core that is being made
     void (^_pending)(void);
     BOOL _creating;
@@ -145,6 +146,7 @@ static CADisplayLink *YZLink;
 - (void)show;
 - (void)hide;
 - (void)destroyCore;
+- (void)drop;
 - (void)takeCore:(yozora_core *)core;
 - (void)wake;
 - (void)dismissVideoAnimated:(BOOL)animated;
@@ -219,7 +221,7 @@ static void YZApplySettings(void) {
     BOOL private = [YZBrowser() privateBrowsingEnabled];
     if ((yozora_private_session() != 0) != private) {
         for (YZSafariPage *page in [YZSafariPage pages])
-            [page destroyCore];
+            [page drop];
         yozora_set_private_session(private);
         if (!private)
             yozora_clear_private_session();
@@ -305,7 +307,7 @@ static void YZStartEngine(void) {
     YZSafariPage *active = [self activePage];
     for (YZSafariPage *page in [self pages]) {
         if (page != active)
-            [page destroyCore];
+            [page drop];
     }
     if (active)
         yozora_release_memory_async();
@@ -476,7 +478,7 @@ static void YZStartEngine(void) {
 
 - (void)takeCore:(yozora_core *)core {
     _core = core;
-    _parked = _parking = NO;
+    _parked = _parking = _dropped = NO;
     // a new tab slides in before it is shown, it does not rest yet
     _parkedAt = CACurrentMediaTime();
     _hasScene = NO;
@@ -543,6 +545,13 @@ static void YZStartEngine(void) {
     if (_loading)
         [self finishLoadingFailed:NO];
     yozora_core_destroy_async(core);
+}
+
+// the tab gives its page back. safari does not notice, so it is loaded again when the tab is seen
+- (void)drop {
+    if (_core || _pending)
+        _dropped = YES;
+    [self destroyCore];
 }
 
 - (BOOL)isShown { return _shown && _core; }
@@ -817,6 +826,11 @@ static void YZStartEngine(void) {
 }
 
 - (void)show {
+    if (_dropped && !_core) {
+        _dropped = NO;
+        if (!_pending)
+            [self reload];
+    }
     if (!_core)
         return;
     UIScrollView *scroll = YZScroll();
@@ -887,7 +901,7 @@ static void YZStartEngine(void) {
     _parking = NO;
     _parked = parked > 0;
     if (!_parked) {
-        [self destroyCore];
+        [self drop];
         return;
     }
     NSUInteger limit = [[NSProcessInfo processInfo] physicalMemory] > 700ULL * 1024 * 1024 ? 2 : 1, count = 0;
@@ -900,7 +914,7 @@ static void YZStartEngine(void) {
             oldest = page;
     }
     if (count > limit)
-        [oldest destroyCore];
+        [oldest drop];
 }
 
 - (BOOL)busy {
