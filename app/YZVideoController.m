@@ -381,6 +381,27 @@ static UILabel *YZToastLabel(void) {
     [self refreshPlayback];
 }
 
+- (void)takePlayer:(YZMediaPlayer *)player {
+    if (_shut || player == _mediaPlayer)
+        return;
+    if (_holding)
+        player.playbackRate = _mediaPlayer.playbackRate;
+    [_layer removeFromSuperlayer];
+    [_mediaPlayer release];
+    _mediaPlayer = [player retain];
+    _mediaID = player.mediaID;
+    _layer = player.videoLayer;
+    if (_layer) {
+        ((AVPlayerLayer *)_layer).videoGravity = _fill ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _layer.frame = _stage.bounds;
+        [_stage.layer insertSublayer:_layer atIndex:0];
+        [CATransaction commit];
+    }
+    [self refreshPlayback];
+}
+
 - (void)refreshPlayback {
     if (_shut)
         return;

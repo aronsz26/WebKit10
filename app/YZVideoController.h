@@ -15,6 +15,8 @@
 @property (nonatomic, assign) id<YZVideoControllerDelegate> delegate;
 @property (nonatomic, readonly) unsigned mediaID;
 - (id)initWithPlayer:(YZMediaPlayer *)player title:(NSString *)title;
+/* the page went on with another stream of the same video */
+- (void)takePlayer:(YZMediaPlayer *)player;
 - (void)play;
 - (void)pause;
 - (void)seekTo:(double)seconds;

@@ -43,10 +43,16 @@ static NSUInteger YZSessionHolders;
     NSUInteger _seekToken;
     // a seek that came before the item was ready
     double _pendingSeek;
+    // a media source: its stream is a part of the page's video that begins at _start
+    BOOL _local;
+    double _start;
+    double _length;
+    double _wanted;
     unsigned _streamID;
     unsigned _streamGeneration;
 }
 - (void)send:(yozora_media_event_kind)kind value:(double)value extra:(double)extra;
+- (void)moveTo:(double)seconds;
 - (void)reportItem;
 - (void)reportBuffer;
 - (void)reportSize;
@@ -75,7 +81,10 @@ static NSUInteger YZSessionHolders;
     BOOL local = strncmp(request->url, "yozora-hls:", 11) == 0;
     NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:request->url]];
     NSString *scheme = [[url scheme] lowercaseString];
+    _wanted = -1;
     if (local) {
+        _local = YES;
+        _start = request->start;
         NSURL *playURL = [[YZStreamProxy shared] localURLForMediaID:_mediaID core:_core stream:&_streamID generation:&_streamGeneration];
         if (!playURL) {
             NSLog(@"yozora: media %u has no stream of a media source", _mediaID);
@@ -150,10 +159,14 @@ static NSUInteger YZSessionHolders;
 - (BOOL)playing { return !_shut && _player.rate > 0; }
 - (BOOL)failed { return _failed; }
 - (double)position {
+    if (_wanted >= 0)
+        return _wanted;
     double seconds = _player ? CMTimeGetSeconds([_player currentTime]) : 0;
-    return isfinite(seconds) && seconds > 0 ? seconds : 0;
+    return _start + (isfinite(seconds) && seconds > 0 ? seconds : 0);
 }
 - (double)duration {
+    if (_local)
+        return _length;
     double seconds = _item && CMTIME_IS_NUMERIC(_item.duration) ? CMTimeGetSeconds(_item.duration) : 0;
     return isfinite(seconds) && seconds > 0 ? seconds : 0;
 }
@@ -167,7 +180,7 @@ static NSUInteger YZSessionHolders;
         double start = CMTimeGetSeconds(range.start);
         double end = start + CMTimeGetSeconds(range.duration);
         if (isfinite(start) && isfinite(end) && position + 0.5 >= start && position <= end + 0.5)
-            return end;
+            return _start + end;
     }
     return 0;
 }
@@ -229,7 +242,11 @@ static NSUInteger YZSessionHolders;
         [self pause];
         break;
     case YOZORA_MEDIA_SEEK:
-        [self seekTo:request->value];
+        _wanted = -1;
+        [self moveTo:request->value];
+        break;
+    case YOZORA_MEDIA_LENGTH:
+        _length = request->value;
         break;
     case YOZORA_MEDIA_VOLUME:
         _volume = request->value;
@@ -269,6 +286,17 @@ static NSUInteger YZSessionHolders;
 }
 
 - (void)seekTo:(double)seconds {
+    if (!_local) {
+        [self moveTo:seconds];
+        return;
+    }
+    if (_shut || !isfinite(seconds))
+        return;
+    _wanted = MAX(seconds, 0);
+    [self send:YOZORA_MEDIA_WANT_SEEK value:_wanted extra:0];
+}
+
+- (void)moveTo:(double)seconds {
     if (!isfinite(seconds))
         return;
     _ended = NO;
@@ -421,7 +449,7 @@ static NSUInteger YZSessionHolders;
     [self reportSize];
     [self applyVolume];
     if (_pendingSeek >= 0)
-        [self seekTo:_pendingSeek];
+        [self moveTo:_pendingSeek];
     [self reportBuffer];
 }
 

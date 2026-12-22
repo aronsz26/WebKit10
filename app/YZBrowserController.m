@@ -2344,6 +2344,8 @@ static const CGFloat YZTabStripHeight = 44;
         [player shutDown];
         player = [[[YZMediaPlayer alloc] initWithRequest:request core:_core] autorelease];
         [_mediaPlayers setObject:player forKey:key];
+        if (request->replaces && _videoController.mediaID == request->replaces && player.videoLayer)
+            [_videoController takePlayer:player];
         return;
     }
     [player handleRequest:request];

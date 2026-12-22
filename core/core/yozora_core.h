@@ -294,7 +294,9 @@ typedef enum {
     /* the element let go of the stream, the id is not valid after it */
     YOZORA_MEDIA_CLOSE,
     /* the page asked for the full screen player (value 1) or to leave it (value 0). a video plays on the page until it is asked for */
-    YOZORA_MEDIA_FULLSCREEN
+    YOZORA_MEDIA_FULLSCREEN,
+    /* media source only: the length of the page's video in seconds, 0 when it has none */
+    YOZORA_MEDIA_LENGTH
 } yozora_media_command;
 typedef struct {
     yozora_media_command command;
@@ -312,6 +314,9 @@ typedef struct {
     double value;
     /* VOLUME: 1 when the element is muted */
     int muted;
+    /* OPEN of a media source only: where the stream begins in the page's video, and the id it takes over from, 0 for none */
+    double start;
+    unsigned replaces;
 } yozora_media_request;
 /* the next request of a page, 0 when there is none */
 int yozora_core_take_media(yozora_core *core, yozora_media_request *request);
@@ -341,7 +346,10 @@ typedef enum {
     /* the loaded part around the position, value is its start and extra its end in seconds */
     YOZORA_MEDIA_BUFFERED,
     /* the person left the full screen player, the element leaves its full screen state and the page hears fullscreenchange */
-    YOZORA_MEDIA_FULLSCREEN_LEFT
+    YOZORA_MEDIA_FULLSCREEN_LEFT,
+    /* the person moved a media source video in the full screen player, value is the time in the page's video. the page loads
+       that part and asks for the seek itself */
+    YOZORA_MEDIA_WANT_SEEK
 } yozora_media_event_kind;
 /* what the player did, for the element that asked. an id the core does not know is ignored */
 void yozora_core_media_event(yozora_core *core, unsigned id, yozora_media_event_kind kind, double value, double extra);

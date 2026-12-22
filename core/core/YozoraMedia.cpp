@@ -492,6 +492,7 @@ public:
             fail(static_cast<int>(value));
             break;
         case YOZORA_MEDIA_FULLSCREEN_LEFT:
+        case YOZORA_MEDIA_WANT_SEEK:
             // the element leaves full screen in yozora_core_media_event, which has the document at hand
             break;
         }
@@ -573,6 +574,7 @@ private:
                 int64_t behind = static_cast<int64_t>((m_time - m_epochOrigin - 20) * 90000);
                 if (behind > 0)
                     yozora_hls_trim(hls, behind);
+                sendLength();
             }
             yozora_hls_release(hls);
         }
@@ -588,7 +590,7 @@ private:
     // the stream of a new epoch replaces the one that played: the interface opens it, and goes to where the page stands in it
     void openEpoch(yozora_hls* hls, unsigned epoch)
     {
-        releaseStream();
+        unsigned old = m_id;
         m_id = ++last_id;
         entries().add(m_id, Entry { m_core, WeakPtr<YozoraMediaPlayer>(*this) });
         yozora_hls_retain(hls);
@@ -603,10 +605,16 @@ private:
         std::snprintf(request.title, sizeof(request.title), "%s", m_core->title.data() ? m_core->title.data() : "");
         request.video = m_session->hasVideo();
         request.value = 0;
-        push_request(*m_core, request);
-        sendVolume();
         m_openedEpoch = epoch;
         m_epochOrigin = static_cast<double>(yozora_hls_origin(hls)) / 90000.0;
+        request.start = m_epochOrigin;
+        request.replaces = old;
+        push_request(*m_core, request);
+        // after the new one, a full screen player moves over to it
+        releaseStream(old);
+        sendVolume();
+        m_sentLength = -1;
+        sendLength();
         yozora_log(YOZORA_LOG_INFO, "mse", "epoch %u goes to the interface as player %u: %u segments, starts at %.3f s", epoch, m_id, yozora_hls_segment_count(hls), m_epochOrigin);
         m_hasFrame = false;
         m_core->media_dirty = true;
@@ -681,17 +689,33 @@ private:
             startPosition();
     }
 
-    // the id of the interface ends here and the stream that it played goes out of the table of the core
+    void sendLength()
+    {
+        double length = duration().toDouble();
+        if (!std::isfinite(length) || length < 0)
+            length = 0;
+        if (length == m_sentLength)
+            return;
+        m_sentLength = length;
+        send(YOZORA_MEDIA_LENGTH, length);
+    }
+
     void releaseStream()
     {
-        if (!m_id)
+        releaseStream(std::exchange(m_id, 0));
+    }
+
+    // the id of the interface ends here and the stream that it played goes out of the table of the core
+    void releaseStream(unsigned id)
+    {
+        if (!id)
             return;
-        send(YOZORA_MEDIA_CLOSE, 0);
-        entries().remove(m_id);
+        sendTo(id, YOZORA_MEDIA_CLOSE, 0);
+        entries().remove(id);
         yozora_hls* hls = nullptr;
         if (m_core) {
             pthread_mutex_lock(&m_core->lock);
-            auto found = m_core->shared.mse_streams.find(m_id);
+            auto found = m_core->shared.mse_streams.find(id);
             if (found != m_core->shared.mse_streams.end()) {
                 hls = found->second;
                 m_core->shared.mse_streams.erase(found);
@@ -700,7 +724,6 @@ private:
             m_core->media_dirty = true;
         }
         yozora_hls_release(hls);
-        m_id = 0;
     }
 
     void resetState()
@@ -726,17 +749,19 @@ private:
         m_systemPlaying = false;
     }
 
-    void send(yozora_media_command command, double value)
+    void send(yozora_media_command command, double value) { sendTo(m_id, command, value); }
+
+    void sendTo(unsigned id, yozora_media_command command, double value)
     {
-        if (!m_id || !m_core)
+        if (!id || !m_core)
             return;
         yozora_media_request request;
         std::memset(&request, 0, sizeof(request));
         request.command = command;
-        request.id = m_id;
+        request.id = id;
         request.value = value;
         request.muted = m_muted;
-        yozora_log(YOZORA_LOG_DEBUG, "media", "player %u command %d value %.3f", m_id, static_cast<int>(command), value);
+        yozora_log(YOZORA_LOG_DEBUG, "media", "player %u command %d value %.3f", id, static_cast<int>(command), value);
         push_request(*m_core, request);
     }
 
@@ -810,6 +835,7 @@ private:
     std::optional<MediaTimePromise::AutoRejectProducer> m_seekPromise;
     MonotonicTime m_timeStamp;
     double m_time { 0 };
+    double m_sentLength { -1 };
     double m_duration { 0 };
     double m_rate { 1 };
     double m_volume { 1 };
@@ -948,6 +974,18 @@ HTMLVideoElement* fullscreen_video(const Element& request)
             return &video;
     }
     return nullptr;
+}
+
+// the person moved the video in the full screen player, the page has to load that part
+void seek_element(YozoraMediaPlayer& player, double time)
+{
+    for (auto& weak : HTMLMediaElement::allMediaElements()) {
+        RefPtr element = weak.ptr();
+        if (!element || player_of(*element) != &player)
+            continue;
+        element->setCurrentTime(MediaTime::createWithDouble(time));
+        return;
+    }
 }
 
 // the interface left its full screen player: the element leaves its full screen state, which fires the events of the page
@@ -1115,6 +1153,8 @@ extern "C" void yozora_core_media_event(yozora_core* core, unsigned id, yozora_m
         }
         if (kind == YOZORA_MEDIA_FULLSCREEN_LEFT)
             leave_fullscreen(*player);
+        else if (kind == YOZORA_MEDIA_WANT_SEEK)
+            seek_element(*player, value);
         else
             player->handleEvent(kind, value, extra);
         core->rendering = true;

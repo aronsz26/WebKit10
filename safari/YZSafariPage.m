@@ -1306,6 +1306,8 @@ static void YZStartEngine(void) {
         [player shutDown];
         player = [[[YZMediaPlayer alloc] initWithRequest:request core:_core] autorelease];
         [_players setObject:player forKey:key];
+        if (request->replaces && _video.mediaID == request->replaces && player.videoLayer)
+            [_video takePlayer:player];
         return;
     }
     [player handleRequest:request];
