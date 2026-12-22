@@ -21,6 +21,7 @@ def script(name, kilobytes):
     return text
 
 
+LARGE = "<!doctype html><body><p>text</p><script src=/large.js></script></body>"
 PAGES = {
     "/": "<!doctype html><body><script src=/small.js></script><script src=/large.js></script><script src=/chunked.js></script>"
          "<script>" + script("inline-small", 4) + "</script><script>" + script("inline-large", 300) + "</script>"
@@ -42,6 +43,11 @@ PAGES = {
     "/dialog": "<!doctype html><style>.held body{overflow:hidden}</style><body><p style='height:3000px'>text</p><div style='position:fixed;inset:20px;background:#fff'>dialog</div>" + "%s",
     # nothing but the question about cookies: its script is over the limit and comes from a host that only asks such questions
     "/consent/": "<!doctype html><body><p>text</p><script src='http://cmp.localhost:%d/large.js'></script><script src=/module.js></script></body>",
+    # pages that are nothing without their scripts are let have them by their path, one with a word like it in a longer name is not
+    "/login": LARGE, "/account/sign-in.html": LARGE, "/iad/myprofile/chat": LARGE, "/news/login-trouble": LARGE, "/chatter": LARGE,
+    # moves on to its chat without loading anew and asks for the script again
+    "/moves": "<!doctype html><body><p>text</p><script>var s=document.createElement('script');s.src='/large.js';s.onerror=function(){new Image().src='/ran/refused';"
+              "history.pushState({},'','/messages/7');var t=document.createElement('script');t.src='/large.js';document.head.appendChild(t)};document.head.appendChild(s)</script></body>",
     "/loop": "<!doctype html><body><p>text</p><script>new Image().src='/ran/loop-start';setTimeout(()=>{new Image().src='/ran/after-loop'},0);for(;;);</script></body>",
 }
 HOLD = ("<script>onload=function(){setTimeout(function(){document.documentElement.className='held';var s=document.createElement('script');s.src='/large.js';document.head.appendChild(s);"
@@ -126,6 +132,14 @@ def main():
     PAGES["/consent/"] %= port
     found = visit(binary, url + "consent/", 503)[0]
     assert found == {"large"}, found
+    for path in ("login", "account/sign-in.html", "iad/myprofile/chat"):
+        assert visit(binary, url + path, 503)[0] == {"large"}, (path, ran)
+    for path in ("news/login-trouble", "chatter"):
+        assert visit(binary, url + path, 503)[0] == set(), (path, ran)
+    # the person has the last word
+    assert visit(binary, url + "login", 503, "yozora-script-sites 1\n127.0.0.1\tdenied\n")[0] == set(), ran
+    found = visit(binary, url + "moves", 503)[0]
+    assert found == {"refused", "large"}, found
     # with the scripts of the site allowed the page is left alone
     found = visit(binary, url + "pictures", 503, "yozora-script-sites 1\n127.0.0.1\tgranted\n")[0]
     assert found == {"large", "there"}, found

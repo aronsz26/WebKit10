@@ -8,13 +8,14 @@ class Page;
 }
 
 // large scripts are left out: parsing a megabyte of script takes seconds on a phone of 2011 and the page cannot be touched meanwhile. a script is refused
-// by its own size and by what the page has already taken. the person can allow a site
+// by its own size and by what the page has already taken. the person can allow a site,
+// sign-ins, chats, checks for robots and youtube are allowed from the start
 namespace YozoraScriptLimits {
 
 // core thread. true when a script of `bytes` (as far as they are known) must not run on the page, `counted` of them count against the page already
 bool refuses(WebCore::Page*, const WTF::URL& firstParty, size_t bytes, size_t counted = 0, const WTF::URL& script = { });
 // more of a script is known and counts against its page
-void took(WebCore::Page*, size_t bytes);
+void took(WebCore::Page*, size_t bytes, const WTF::URL& script = { });
 void gaveBack(WebCore::Page*, size_t bytes);
 // a script has arrived whole, written to the log when YOZORA_SCRIPT_TRACE is set
 void ran(WebCore::Page*, const WTF::URL& script, size_t bytes);

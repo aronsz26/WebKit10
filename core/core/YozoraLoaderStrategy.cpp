@@ -493,7 +493,7 @@ private:
         if (!more)
             return false;
         if (!YozoraScriptLimits::refuses(page.get(), loader->request().firstPartyForCookies(), bytes, m_counted, loader->url())) {
-            YozoraScriptLimits::took(page.get(), more);
+            YozoraScriptLimits::took(page.get(), more, loader->url());
             m_counted = bytes;
             return false;
         }
@@ -507,7 +507,7 @@ private:
     {
         if (!m_script || !m_loader || !m_loader->frame())
             return;
-        YozoraScriptLimits::took(m_loader->frame()->page(), m_received > m_counted ? m_received - m_counted : 0);
+        YozoraScriptLimits::took(m_loader->frame()->page(), m_received > m_counted ? m_received - m_counted : 0, m_loader->url());
         YozoraScriptLimits::ran(m_loader->frame()->page(), m_loader->url(), m_received);
     }
     void fail(const ResourceError& error)

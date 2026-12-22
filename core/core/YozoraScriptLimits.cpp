@@ -19,6 +19,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RunLoop.h>
 #include <wtf/WeakPtr.h>
+#include <wtf/text/StringView.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -39,11 +40,84 @@ std::atomic<unsigned> script_limit { 0 };
 std::atomic<unsigned> page_limit { 0 };
 std::atomic<unsigned> seconds_limit { 0 };
 
-bool allowed(const URL& firstParty)
+// one of these as a label of the host: accounts.google.com, login.live.com
+bool isSignInWord(StringView word)
 {
-    auto host = firstParty.host().utf8();
+    for (auto name : { "accounts"_s, "account"_s, "login"_s, "signin"_s, "logon"_s, "auth"_s, "oauth"_s, "oauth2"_s, "sso"_s, "idp"_s, "chat"_s, "chats"_s, "messages"_s, "messenger"_s }) {
+        if (equalIgnoringASCIICase(word, name))
+            return true;
+    }
+    return false;
+}
+
+// sites that are nothing without their scripts, unless the person says no
+bool isAppHost(StringView host)
+{
+    for (auto site : { "youtube.com"_s, "youtube-nocookie.com"_s }) {
+        if (host == site || (host.endsWith(site) && host[host.length() - site.length() - 1] == '.'))
+            return true;
+    }
+    // the site itself does not count, chat.at is any site
+    size_t dots = 0;
+    for (auto character : host.codeUnits())
+        dots += character == '.';
+    for (auto label : host.split('.')) {
+        if (dots-- < 2)
+            break;
+        if (isSignInWord(label))
+            return true;
+    }
+    return false;
+}
+
+// a sign-in, a chat or a check for robots by its path: github.com/login, willhaben.at/iad/myprofile/chat
+bool isAppPath(StringView path)
+{
+    for (auto part : path.split('/')) {
+        auto word = part.toString().removeCharacters([](auto character) { return character == '-' || character == '_'; });
+        if (auto dot = word.find('.'); dot != notFound)
+            word = word.left(dot);
+        if (isSignInWord(word))
+            return true;
+        for (auto name : { "signup"_s, "authorize"_s, "anmelden"_s, "inbox"_s, "nachrichten"_s, "messaging"_s, "captcha"_s, "challenge"_s, "checkpoint"_s }) {
+            if (equalIgnoringASCIICase(word, name))
+                return true;
+        }
+    }
+    return false;
+}
+
+bool allowed(const URL& page)
+{
+    auto host = page.host().utf8();
     std::string name(host.data(), host.length());
-    return !name.empty() && YozoraSites::getForHost(YOZORA_SITE_LARGE_SCRIPTS, name) == YOZORA_GRANT_ALLOW;
+    if (name.empty())
+        return false;
+    auto grant = YozoraSites::getForHost(YOZORA_SITE_LARGE_SCRIPTS, name);
+    if (grant != YOZORA_GRANT_NONE)
+        return grant == YOZORA_GRANT_ALLOW;
+    return isAppHost(page.host()) || isAppPath(page.path());
+}
+
+// a page may move on without loading anew, its address then says more than where it began
+bool allowed(Page* page, const URL& firstParty)
+{
+    if (allowed(firstParty))
+        return true;
+    RefPtr frame = page ? page->localMainFrame() : nullptr;
+    RefPtr document = frame ? frame->document() : nullptr;
+    return document && allowed(document->url());
+}
+
+// the check has to show up for the person to solve it, on any page
+bool isCaptcha(const URL& script)
+{
+    auto host = script.host();
+    for (auto site : { "hcaptcha.com"_s, "challenges.cloudflare.com"_s, "captcha-delivery.com"_s, "arkoselabs.com"_s, "funcaptcha.com"_s, "geetest.com"_s, "friendlycaptcha.com"_s, "recaptcha.net"_s }) {
+        if (host == site || (host.endsWith(site) && host[host.length() - site.length() - 1] == '.'))
+            return true;
+    }
+    return (host == "www.google.com"_s || host == "www.gstatic.com"_s) && script.path().startsWith("/recaptcha/"_s);
 }
 
 void use_device_limits()
@@ -81,8 +155,8 @@ bool should_end(JSC::JSGlobalObject*, void*, void*)
 bool refuses_inline(Document& document, size_t length)
 {
     RefPtr page = document.page();
-    if (!page || !YozoraScriptLimits::refuses(page.get(), document.firstPartyForCookies(), length)) {
-        YozoraScriptLimits::took(page.get(), length);
+    if (!page || !YozoraScriptLimits::refuses(page.get(), document.firstPartyForCookies(), length, 0, document.url())) {
+        YozoraScriptLimits::took(page.get(), length, document.url());
         YozoraScriptLimits::ran(page.get(), document.url(), length);
         return false;
     }
@@ -114,16 +188,20 @@ bool refuses(Page* page, const URL& firstParty, size_t bytes, size_t counted, co
         return false;
     if (bytes <= 512 * 1024 && isConsentDialog(firstParty, script))
         return false;
+    if (isCaptcha(script))
+        return false;
     use_device_limits();
     auto* core = page ? yozora_core_for_page(page) : nullptr;
     size_t taken = core && core->script_bytes > counted ? core->script_bytes - counted : 0;
     if (bytes <= script_limit.load() && taken + bytes <= page_limit.load())
         return false;
-    return !allowed(firstParty);
+    return !allowed(page, firstParty);
 }
 
-void took(Page* page, size_t bytes)
+void took(Page* page, size_t bytes, const URL& script)
 {
+    if (isCaptcha(script))
+        return;
     if (auto* core = page ? yozora_core_for_page(page) : nullptr)
         core->script_bytes += bytes;
 }
@@ -174,7 +252,7 @@ void skipped(Page* page, const URL& script, size_t bytes)
 bool refusedBefore(Page* page, const URL& script)
 {
     auto* core = page ? yozora_core_for_page(page) : nullptr;
-    return core && core->refused_scripts.contains(script.string());
+    return core && core->refused_scripts.contains(script.string()) && !allowed(page, { });
 }
 
 void reset(yozora_core& core)
@@ -332,13 +410,18 @@ extern "C" void yozora_large_scripts_set_site(const char* host, int allow)
         return;
     if (allow)
         YozoraSites::remember(YOZORA_SITE_LARGE_SCRIPTS, host, YOZORA_GRANT_ALLOW);
+    else if (isAppHost(String::fromUTF8(host)))
+        YozoraSites::remember(YOZORA_SITE_LARGE_SCRIPTS, host, YOZORA_GRANT_DENY);
     else
         yozora_site_remove(YOZORA_SITE_LARGE_SCRIPTS, host);
 }
 
 extern "C" int yozora_large_scripts_site(const char* host)
 {
-    return host && *host && YozoraSites::getForHost(YOZORA_SITE_LARGE_SCRIPTS, host) == YOZORA_GRANT_ALLOW ? 1 : 0;
+    if (!host || !*host)
+        return 0;
+    auto grant = YozoraSites::getForHost(YOZORA_SITE_LARGE_SCRIPTS, host);
+    return grant == YOZORA_GRANT_ALLOW || (grant == YOZORA_GRANT_NONE && isAppHost(String::fromUTF8(host))) ? 1 : 0;
 }
 
 extern "C" int yozora_core_empty_page(yozora_core* core)
