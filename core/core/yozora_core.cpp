@@ -34,6 +34,7 @@
 #include "PlatformKeyboardEvent.h"
 #include "PlatformMouseEvent.h"
 #include "PlatformTouchEvent.h"
+#include "PointerEventTypeNames.h"
 #include "PlatformTouchPoint.h"
 #include "RemoteFrameGeometryTransformer.h"
 #include "WindowsKeyboardCodes.h"
@@ -2075,10 +2076,19 @@ extern "C" int yozora_core_scroll_y(yozora_core* core)
     return result;
 }
 
+// a finger, not a mouse: youtube pauses on a mouse click and shows its buttons on a touch
+class YozoraTapEvent final : public PlatformMouseEvent {
+public:
+    YozoraTapEvent(PlatformEvent::Type type, const IntPoint& point, bool moved)
+        : PlatformMouseEvent(DoublePoint(point), DoublePoint(point), moved ? MouseButton::None : MouseButton::Left, type, moved ? 0 : 1, { }, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven)
+    {
+        m_pointerType = touchPointerEventType();
+    }
+};
+
 static void send_mouse(LocalFrame& frame, PlatformEvent::Type type, const IntPoint& point)
 {
-    bool moved = type == PlatformEvent::Type::MouseMoved;
-    PlatformMouseEvent event(DoublePoint(point), DoublePoint(point), moved ? MouseButton::None : MouseButton::Left, type, moved ? 0 : 1, { }, MonotonicTime::now(), 0, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
+    YozoraTapEvent event(type, point, type == PlatformEvent::Type::MouseMoved);
     if (type == PlatformEvent::Type::MousePressed)
         frame.eventHandler().handleMousePressEvent(event);
     else if (type == PlatformEvent::Type::MouseReleased)
