@@ -885,11 +885,42 @@ static NSString *YZJSONText(NSString *text) {
 
 #pragma mark every frame
 
-- (BOOL)seen {
+- (CGRect)place { return [_web convertRect:_web.bounds toView:nil]; }
+
+- (BOOL)onStage {
     if (!_active || !_web.window)
         return NO;
     for (UIView *view = _web; view; view = view.superview) {
         if (view.hidden || view.alpha < 0.01f)
+            return NO;
+    }
+    CGRect left = CGRectIntersection([self place], _web.window.bounds);
+    return left.size.width >= 1 && left.size.height >= 1;
+}
+
+// the app leaves the results where they are when a page comes over them
+- (BOOL)under:(YZGooglePage *)other {
+    if (other->_web.window != _web.window || ![other onStage])
+        return NO;
+    CGRect mine = [self place], its = [other place], both = CGRectIntersection(mine, its);
+    if (CGRectIsNull(both) || both.size.width * both.size.height < 0.7f * mine.size.width * mine.size.height)
+        return NO;
+    UIView *branch = _web;
+    while (branch.superview && ![other->_web isDescendantOfView:branch.superview])
+        branch = branch.superview;
+    UIView *second = other->_web;
+    while (second.superview && second.superview != branch.superview)
+        second = second.superview;
+    NSArray *order = branch.superview.subviews;
+    return [order indexOfObjectIdenticalTo:second] > [order indexOfObjectIdenticalTo:branch];
+}
+
+- (BOOL)seen {
+    if (![self onStage])
+        return NO;
+    for (CFIndex i = 0; i < CFArrayGetCount(YZPages); ++i) {
+        YZGooglePage *other = (id)CFArrayGetValueAtIndex(YZPages, i);
+        if (other != self && [self under:other])
             return NO;
     }
     return YES;
