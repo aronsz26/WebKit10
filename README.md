@@ -18,7 +18,7 @@ Safari on iOS 6 still runs Apple's engine from 2012. Many sites refuse to connec
 - Tabs, back and forward, bookmarks, history, sharing, find on page, restoring tabs after a restart
 - Private Browsing: nothing of the page is written to disk
 - YouTube: search, playing, seeking and full screen
-- Sign-in pages of Google, GitHub, Microsoft, Facebook and others, and the checks of Cloudflare, hCaptcha and reCAPTCHA show up
+- Sign-in pages of GitHub, Microsoft, Facebook and others open, and the checks of Cloudflare, hCaptcha and reCAPTCHA show up
 - Pop-ups, `alert()` and `confirm()`, select lists, long press menus, PDF and MP4 files
 - Smooth scrolling. The page is drawn on its own thread, so it keeps moving while scripts run
 
@@ -44,6 +44,7 @@ If Safari crashes three times right after starting, it goes back to Apple's engi
 - Sites that need large scripts stay empty or show placeholders until you allow them
 - Some sites are too big for these phones even then. Discord loads 21 MB of scripts and stays white, the Apple Account page gives up before it is ready
 - A YouTube video needs about 20 seconds to start on the 4S. After about a minute YouTube holds it back, it stands for up to half a minute and then goes on. YouTube players inside other sites are blocked
+- Google refuses to sign you in: "This browser or app may not be secure"
 - Reader does not work
 - "Clear Cookies and Data" in Apple's Safari settings does not clear the new engine. Its data is in `/private/var/lib/webkit6/data`
 - After a fast scroll the page can stay white for a moment
