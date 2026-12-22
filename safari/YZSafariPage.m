@@ -1,0 +1,1449 @@
+#import "YZSafari.h"
+#import "../app/YZSettings.h"
+#import "../app/YZStrings.h"
+#import "../app/YZSceneView.h"
+#import "../app/YZSheets.h"
+#import "../app/YZMediaPlayer.h"
+#import "../app/YZVideoController.h"
+#import "../app/YZLocation.h"
+#import "../app/YZCertificates.h"
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#include <dlfcn.h>
+#include <sys/stat.h>
+
+// the most entries the list of a new core is filled with, it holds 32 itself
+static const int YZSeedLimit = 24;
+
+id YZIvar(id object, const char *name) {
+    Ivar ivar = object ? class_getInstanceVariable(object_getClass(object), name) : NULL;
+    return ivar ? object_getIvar(object, ivar) : nil;
+}
+
+void YZSetIvar(id object, const char *name, id value) {
+    Ivar ivar = object ? class_getInstanceVariable(object_getClass(object), name) : NULL;
+    if (!ivar)
+        return;
+    id old = object_getIvar(object, ivar);
+    if (old == value)
+        return;
+    object_setIvar(object, ivar, [value retain]);
+    [old release];
+}
+
+void YZSetFlag(id object, const char *name, BOOL value) {
+    Ivar ivar = object ? class_getInstanceVariable(object_getClass(object), name) : NULL;
+    if (ivar)
+        *((BOOL *)((char *)object + ivar_getOffset(ivar))) = value;
+}
+
+// the lock of the web thread of the system, held until the run loop of the main thread goes round
+void YZWebLock(void) {
+    static void (*lock)(void);
+    static BOOL looked;
+    if (!looked) {
+        looked = YES;
+        *(void **)&lock = dlsym(RTLD_DEFAULT, "WebThreadLock");
+    }
+    if (lock)
+        lock();
+}
+
+BOOL YZSafariHandlesURL(NSURL *url) {
+    NSString *scheme = [[url scheme] lowercaseString];
+    return ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) && [[url host] length];
+}
+
+NSString *YZSafariText(NSString *english) {
+    static NSDictionary *german;
+    static BOOL looked;
+    if (!looked) {
+        looked = YES;
+        NSArray *languages = [NSLocale preferredLanguages];
+        if ([languages count] && [[languages objectAtIndex:0] hasPrefix:@"de"])
+            german = [[NSDictionary alloc] initWithObjectsAndKeys:@"Öffnen", @"Open", @"In neuer Seite öffnen", @"Open in New Page", @"Kopieren", @"Copy",
+                @"Bild sichern", @"Save Image", @"Abbrechen", @"Cancel", @"Erlauben", @"Allow", @"Nicht erlauben", @"Don’t Allow", @"Anmelden", @"Log In",
+                @"Große Skripte erlauben", @"Allow Large Scripts", @"Große Skripte aus", @"Large Scripts Off",
+                @"Diese Seite bleibt ohne ihre großen Skripte leer. Sie brauchen viel Speicher und machen das iPhone langsam.",
+                @"This page stays empty without its large scripts. They need a lot of memory and make the iPhone slow.",
+                @"Seite kann nicht geöffnet werden", @"Cannot Open Page", @"Darf diese Website deinen aktuellen Ort verwenden?",
+                @"May this website use your current location?", @"Keine App auf diesem iPhone öffnet diese Datei.", @"No app on this iPhone opens this file.", @"OK", @"OK", nil];
+    }
+    NSString *text = [german objectForKey:english];
+    return text ? text : english;
+}
+
+static id YZBrowser(void) {
+    return [NSClassFromString(@"BrowserController") sharedBrowserController];
+}
+
+static UIScrollView *YZScroll(void) { return YZIvar(YZBrowser(), "_scrollView"); }
+
+static CGRect YZKeyboardFrame;
+static CFMutableArrayRef YZPages;
+static char YZPageKey;
+static CADisplayLink *YZLink;
+
+@interface YZSafariPage () <YZPageViewDelegate, YZVideoControllerDelegate, UIActionSheetDelegate, UIAlertViewDelegate, UIDocumentInteractionControllerDelegate> {
+    // the tab owns the page, so neither is retained
+    id _document;
+    id _controller;
+    yozora_core *_core;
+    YZPageView *_view;
+    BOOL _shown;
+    BOOL _hasScene;
+    BOOL _parked;
+    CFTimeInterval _parkedAt;
+    CFTimeInterval _lastScene;
+    CFTimeInterval _lastPicture;
+    CGSize _coreSize;
+    float _coreRaster;
+    int _restoreScroll;
+    // what the tab was told last
+    BOOL _loading;
+    BOOL _secure;
+    int _state;
+    NSString *_url;
+    NSString *_title;
+    // where the list of the core lies in the list of the tab
+    unsigned _historySerial;
+    int _base;
+    int _entries;
+    int _current;
+    NSString *_entryURL;
+    BOOL _pushed;
+    BOOL _reportedEmpty;
+    int _finding;
+    NSString *_findText;
+    // questions of the page
+    UIAlertView *_alert;
+    int _alertKind;
+    unsigned _alertID;
+    UIActionSheet *_sheet;
+    NSString *_sheetLink;
+    NSString *_sheetImage;
+    YZSheet *_control;
+    YZFilePicker *_picker;
+    NSMutableDictionary *_players;
+    YZVideoController *_video;
+    unsigned _leavingVideo;
+    YZLocation *_location;
+    NSMutableSet *_photos;
+    UIDocumentInteractionController *_opener;
+    BOOL _popup;
+    // only compared with the open tabs, it may be gone
+    id _openedFrom;
+    BOOL _fetching;
+}
+- (id)initWithDocument:(id)document;
+- (void)pumpAtTime:(CFTimeInterval)time;
+- (void)layout;
+- (void)show;
+- (void)hide;
+- (void)destroyCore;
+- (void)wake;
+- (void)dismissVideoAnimated:(BOOL)animated;
+- (void)finishLoadingFailed:(BOOL)failed;
+- (void)tell:(NSString *)message;
+- (void)askKind:(int)kind title:(NSString *)title message:(NSString *)message confirm:(NSString *)confirm;
+- (void)loadFailed;
+- (void)watchQuestions;
+- (void)watchControls;
+- (void)watchDownloads;
+- (void)openFile:(NSString *)path;
+- (void)updateFind;
+- (void)followState;
+- (void)openPopup:(yozora_core *)popup;
+- (void)offerHit:(const yozora_hit *)hit;
+- (void)handleMedia:(const yozora_media_request *)request;
+- (CGFloat)barsHidden:(BOOL)hidden;
+- (BOOL)busy;
+@end
+
+enum { YZAlertAuth = 1, YZAlertPlace, YZAlertScripts, YZAlertFailure };
+
+#pragma mark the pages of the process
+
+@interface YZSafariLink : NSObject
++ (void)fire:(CADisplayLink *)link;
++ (void)keyboardShown:(NSNotification *)note;
++ (void)keyboardHidden:(NSNotification *)note;
+@end
+
+@implementation YZSafariLink
++ (void)fire:(CADisplayLink *)link {
+    YZSafariPage *active = [YZSafariPage activePage];
+    NSArray *pages = [YZSafariPage pages];
+    // the page that leaves goes first, both use the same scroll view
+    for (YZSafariPage *page in pages) {
+        if (page != active)
+            [page hide];
+    }
+    [active show];
+    for (YZSafariPage *page in pages)
+        [page pumpAtTime:link.timestamp];
+    NSInteger interval = [active busy] ? 1 : 2;
+    if (link.frameInterval != interval)
+        link.frameInterval = interval;
+}
++ (void)keyboardShown:(NSNotification *)note { YZKeyboardFrame = [[[note userInfo] objectForKey:UIKeyboardFrameEndUserInfoKey] CGRectValue]; }
++ (void)keyboardHidden:(NSNotification *)note {
+    (void)note;
+    YZKeyboardFrame = CGRectZero;
+}
+@end
+
+static BOOL YZEnsureFolder(NSString *path) {
+    NSDictionary *mode = [NSDictionary dictionaryWithObject:[NSNumber numberWithUnsignedShort:0700] forKey:NSFilePosixPermissions];
+    NSError *error = nil;
+    if ([[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:mode error:&error]) {
+        chmod([path fileSystemRepresentation], 0700);
+        return YES;
+    }
+    NSLog(@"webkit6: no folder %@: %@", path, error);
+    return NO;
+}
+
+static void YZApplySettings(void) {
+    // the switch of Safari for JavaScript counts for this engine too
+    id web = [[YZBrowser() browserView] webView];
+    id preferences = [web respondsToSelector:@selector(preferences)] ? [web preferences] : nil;
+    BOOL scripts = preferences ? [preferences isJavaScriptEnabled] : YES;
+    [[NSUserDefaults standardUserDefaults] setBool:scripts forKey:@"YZJavascript"];
+    [YZSettings applyToCore];
+    BOOL private = [YZBrowser() privateBrowsingEnabled];
+    if ((yozora_private_session() != 0) != private) {
+        for (YZSafariPage *page in [YZSafariPage pages])
+            [page destroyCore];
+        yozora_set_private_session(private);
+        if (!private)
+            yozora_clear_private_session();
+    }
+}
+
+static void YZStartEngine(void) {
+    static BOOL started;
+    if (started)
+        return;
+    started = YES;
+    char error[256] = { 0 };
+    if (YZEnsureFolder(YZSafariData) && !yozora_set_site_data([YZSafariData fileSystemRepresentation], error, sizeof error))
+        NSLog(@"webkit6: cookies are kept in memory only: %s", error);
+    NSString *pages = [YZSafariData stringByAppendingPathComponent:@"Pages"], *scripts = [YZSafariData stringByAppendingPathComponent:@"Scripts"];
+    if (YZEnsureFolder(pages) && !yozora_set_http_cache([pages fileSystemRepresentation], 64 * 1024 * 1024, error, sizeof error))
+        NSLog(@"webkit6: no page cache: %s", error);
+    if (YZEnsureFolder(scripts) && !yozora_set_bytecode_cache([scripts fileSystemRepresentation], 64 * 1024 * 1024, error, sizeof error))
+        NSLog(@"webkit6: no script cache: %s", error);
+    // files of the last run were shown and are not needed again
+    NSString *files = [YZSafariData stringByAppendingPathComponent:@"Downloads"];
+    [[NSFileManager defaultManager] removeItemAtPath:files error:NULL];
+    yozora_downloads_set_directory([files fileSystemRepresentation]);
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+    [center addObserver:[YZSafariLink class] selector:@selector(keyboardShown:) name:UIKeyboardWillShowNotification object:nil];
+    [center addObserver:[YZSafariLink class] selector:@selector(keyboardHidden:) name:UIKeyboardWillHideNotification object:nil];
+    YZLink = [[CADisplayLink displayLinkWithTarget:[YZSafariLink class] selector:@selector(fire:)] retain];
+    [YZLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
+@implementation YZSafariPage
+
++ (NSArray *)pages {
+    NSMutableArray *pages = [NSMutableArray array];
+    for (CFIndex i = 0; YZPages && i < CFArrayGetCount(YZPages); ++i)
+        [pages addObject:(id)CFArrayGetValueAtIndex(YZPages, i)];
+    return pages;
+}
+
++ (YZSafariPage *)pageOfDocument:(id)document {
+    return document ? objc_getAssociatedObject(document, &YZPageKey) : nil;
+}
+
++ (YZSafariPage *)pageOfController:(id)controller {
+    for (CFIndex i = 0; YZPages && i < CFArrayGetCount(YZPages); ++i) {
+        YZSafariPage *page = (YZSafariPage *)CFArrayGetValueAtIndex(YZPages, i);
+        if (page->_controller == controller)
+            return page;
+    }
+    return nil;
+}
+
++ (YZSafariPage *)activePage {
+    return [self pageOfDocument:[[YZBrowser() tabController] activeTabDocument]];
+}
+
++ (YZSafariPage *)takeOverDocument:(id)document {
+    YZSafariPage *page = [self pageOfDocument:document];
+    if (page || !document)
+        return page;
+    YZStartEngine();
+    page = [[YZSafariPage alloc] initWithDocument:document];
+    objc_setAssociatedObject(document, &YZPageKey, page, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [page release];
+    return page;
+}
+
++ (void)leaveDocument:(id)document {
+    YZSafariPage *page = [[self pageOfDocument:document] retain];
+    if (!page)
+        return;
+    [page hide];
+    [page destroyCore];
+    page->_document = nil;
+    page->_controller = nil;
+    objc_setAssociatedObject(document, &YZPageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [page release];
+    [YZBrowser() updateScrollViewContentSize];
+}
+
++ (void)releaseMemory {
+    YZSafariPage *active = [self activePage];
+    for (YZSafariPage *page in [self pages]) {
+        if (page != active)
+            [page destroyCore];
+    }
+    if (active)
+        yozora_release_memory_async();
+}
+
++ (void)enterBackground {
+    YZLink.paused = YES;
+    yozora_set_background(1);
+    if (![[self pages] count])
+        return;
+    // the flushes wait for the core thread, which may sit in a script: not on the main thread, which has to answer the system in time
+    UIApplication *application = [UIApplication sharedApplication];
+    __block UIBackgroundTaskIdentifier task = UIBackgroundTaskInvalid;
+    void (^finish)(void) = [[^{
+        if (task != UIBackgroundTaskInvalid) {
+            UIBackgroundTaskIdentifier ended = task;
+            task = UIBackgroundTaskInvalid;
+            [application endBackgroundTask:ended];
+        }
+    } copy] autorelease];
+    task = [application beginBackgroundTaskWithExpirationHandler:finish];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        yozora_flush_http_cache();
+        yozora_flush_bytecode_cache();
+        yozora_flush_site_data();
+        dispatch_async(dispatch_get_main_queue(), finish);
+    });
+}
+
++ (void)leaveBackground {
+    [self settingsChanged];
+    yozora_set_background(0);
+    YZLink.paused = NO;
+}
+
++ (void)settingsChanged {
+    if (!YZLink)
+        return;
+    YZSafariReloadSettings();
+    YZApplySettings();
+}
+
+- (id)initWithDocument:(id)document {
+    self = [super init];
+    if (!self)
+        return nil;
+    _document = document;
+    _controller = YZIvar(document, "_loadingController");
+    if (!YZPages)
+        YZPages = CFArrayCreateMutable(NULL, 0, NULL);
+    CFArrayAppendValue(YZPages, self);
+    _view = [[YZPageView alloc] initWithFrame:CGRectMake(0, 0, 320, 320)];
+    _view.delegate = self;
+    return self;
+}
+
+- (void)dealloc {
+    [self hide];
+    [self destroyCore];
+    CFIndex index = CFArrayGetFirstIndexOfValue(YZPages, CFRangeMake(0, CFArrayGetCount(YZPages)), self);
+    if (index != kCFNotFound)
+        CFArrayRemoveValueAtIndex(YZPages, index);
+    _view.delegate = nil;
+    [_view release];
+    [_url release];
+    [_title release];
+    [_entryURL release];
+    [_findText release];
+    [_photos release];
+    _opener.delegate = nil;
+    [_opener release];
+    [super dealloc];
+}
+
+#pragma mark the core
+
+- (NSArray *)itemsOfListWithCurrent:(int *)current {
+    *current = -1;
+    YZWebLock();
+    id list = [[[_document browserView] webView] backForwardList];
+    if (![list currentItem])
+        return [NSArray array];
+    int back = [list backListCount], forward = [list forwardListCount];
+    NSMutableArray *items = [NSMutableArray array];
+    for (int i = -back; i <= forward; ++i) {
+        id item = [list itemAtIndex:i];
+        if (!item)
+            continue;
+        if (i == 0)
+            *current = (int)[items count];
+        [items addObject:item];
+    }
+    return items;
+}
+
+// the list of the tab goes into the new core, so back and forward work in it from the start
+- (void)seedHistory {
+    int current;
+    NSArray *items = [self itemsOfListWithCurrent:&current];
+    [_entryURL release];
+    _entryURL = nil;
+    _entries = 0;
+    _current = 0;
+    _base = current + 1;
+    if (current < 0 || !YZSafariHandlesURL([NSURL URLWithString:[[items objectAtIndex:current] URLString]]))
+        return;
+    int first = current, last = current;
+    while (first > 0 && current - first < YZSeedLimit / 2 && YZSafariHandlesURL([NSURL URLWithString:[[items objectAtIndex:first - 1] URLString]]))
+        --first;
+    while (last + 1 < (int)[items count] && last - current < YZSeedLimit / 2 && YZSafariHandlesURL([NSURL URLWithString:[[items objectAtIndex:last + 1] URLString]]))
+        ++last;
+    const char *urls[YZSeedLimit + 2];
+    int count = 0;
+    for (int i = first; i <= last; ++i)
+        urls[count++] = [[[items objectAtIndex:i] URLString] UTF8String];
+    yozora_core_seed_history(_core, urls, count, current - first);
+    _base = first;
+    _entries = count;
+    _current = current - first;
+}
+
+- (BOOL)takeCore:(yozora_core *)core {
+    if (_core)
+        return YES;
+    YZApplySettings();
+    if (!core) {
+        char error[256] = { 0 };
+        core = yozora_core_create([[YZSafariResources stringByAppendingPathComponent:@"fonts"] fileSystemRepresentation],
+                                  [[YZCertificates rootsPath] fileSystemRepresentation], error, sizeof error);
+        if (!core) {
+            NSLog(@"webkit6: no core: %s", error);
+            return NO;
+        }
+    }
+    _core = core;
+    _parked = NO;
+    // a new tab slides in before it is shown, it does not rest yet
+    _parkedAt = CACurrentMediaTime();
+    _hasScene = NO;
+    _state = YOZORA_LOAD_IDLE;
+    _historySerial = yozora_core_history_serial(core);
+    _coreSize = CGSizeZero;
+    _view.core = _core;
+    [self seedHistory];
+    [self layout];
+    return YES;
+}
+
+- (void)closeQuestions {
+    _alert.delegate = nil;
+    [_alert dismissWithClickedButtonIndex:_alert.cancelButtonIndex animated:NO];
+    [_alert release];
+    _alert = nil;
+    _sheet.delegate = nil;
+    [_sheet dismissWithClickedButtonIndex:_sheet.cancelButtonIndex animated:NO];
+    [_sheet release];
+    _sheet = nil;
+    if (_control) {
+        _control.onCancel = nil;
+        _control.onDone = nil;
+        [_control dismissAnimated:NO];
+        [_control release];
+        _control = nil;
+    }
+    if (_picker) {
+        YZFilePicker *picker = _picker;
+        _picker = nil;
+        [picker cancel];
+        [picker release];
+    }
+}
+
+- (void)destroyCore {
+    if (!_core)
+        return;
+    [self closeQuestions];
+    [self dismissVideoAnimated:NO];
+    [_location detachCore:_core];
+    [_location release];
+    _location = nil;
+    [_view stopFling];
+    // a page that comes back is loaded again and goes to where it stood
+    _restoreScroll = yozora_core_scroll_y(_core);
+    for (YZMediaPlayer *player in [_players allValues])
+        [player shutDown];
+    [_players release];
+    _players = nil;
+    [_view clearFrame];
+    _view.core = NULL;
+    yozora_core *core = _core;
+    _core = NULL;
+    _hasScene = NO;
+    _finding = 0;
+    if (_loading)
+        [self finishLoadingFailed:NO];
+    yozora_core_destroy_async(core);
+}
+
+- (BOOL)isShown { return _shown && _core; }
+
+- (NSString *)host { return [[NSURL URLWithString:_url] host]; }
+
+#pragma mark loading
+
+- (void)tellLoading:(NSURL *)url {
+    YZSetFlag(_controller, "_loadEndedWithError", NO);
+    if (url)
+        [_controller setURL:url];
+    if (_loading)
+        return;
+    _loading = YES;
+    _reportedEmpty = NO;
+    YZSetFlag(_controller, "_loading", YES);
+    [_controller setEstimatedProgress:0.05f];
+    [_document browserLoadingControllerDidStartLoading:_controller];
+}
+
+- (void)finishLoadingFailed:(BOOL)failed {
+    _loading = NO;
+    YZSetFlag(_controller, "_loading", NO);
+    YZSetFlag(_controller, "_loadEndedWithError", failed);
+    if (!failed)
+        YZSetIvar(_controller, "_lastSuccessfulURLString", _url);
+    [_controller setEstimatedProgress:0];
+    [_controller _updateURLString];
+    [self showProgress:0];
+    NSError *error = failed ? [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorUnknown userInfo:nil] : nil;
+    [_document browserLoadingController:_controller didFinishLoadingWithError:error dataSource:nil];
+}
+
+// the bar of Safari waits for tiles of the web view, which is empty
+- (void)showProgress:(float)progress {
+    if (_shown)
+        [YZBrowser() setProgress:progress forceUpdate:NO];
+}
+
+- (void)loadURL:(NSURL *)url {
+    if (![self takeCore:NULL])
+        return;
+    _restoreScroll = 0;
+    [self wake];
+    char error[256] = { 0 };
+    [self tellLoading:url];
+    if (!yozora_core_load(_core, [[url absoluteString] UTF8String], error, sizeof error)) {
+        [self finishLoadingFailed:YES];
+        [self tell:YZTCore([NSString stringWithUTF8String:error])];
+    }
+}
+
+- (void)goToItem:(id)item {
+    int current;
+    NSArray *items = [self itemsOfListWithCurrent:&current];
+    NSUInteger index = [items indexOfObjectIdenticalTo:item];
+    if (index == NSNotFound)
+        return;
+    int entry = (int)index - _base;
+    BOOL reachable = _core && entry >= 0 && entry < _entries;
+    if (!reachable) {
+        int scroll = _core ? 0 : _restoreScroll;
+        [self destroyCore];
+        _restoreScroll = (int)index == current ? scroll : 0;
+        YZWebLock();
+        [[[[_document browserView] webView] backForwardList] goToItem:item];
+        if (![self takeCore:NULL])
+            return;
+        entry = _current;
+    } else
+        _restoreScroll = 0;
+    [self wake];
+    [self tellLoading:[NSURL URLWithString:[item URLString]]];
+    yozora_core_go(_core, entry - _current);
+}
+
+- (void)reload {
+    if (!_core) {
+        int current;
+        NSArray *items = [self itemsOfListWithCurrent:&current];
+        if (current >= 0)
+            [self goToItem:[items objectAtIndex:current]];
+        return;
+    }
+    [self wake];
+    if (yozora_core_reload(_core))
+        [self tellLoading:nil];
+}
+
+- (void)stop {
+    if (_core)
+        yozora_core_stop(_core);
+}
+
+- (void)runBookmarklet:(NSString *)source {
+    if (!_core)
+        return;
+    yozora_core *core = _core;
+    [self retain];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        free(yozora_core_run_script(core, [source UTF8String]));
+        dispatch_async(dispatch_get_main_queue(), ^{ [self release]; });
+    });
+}
+
+- (BOOL)isSecure { return _core && yozora_core_is_secure(_core); }
+
+#pragma mark the list of the tab
+
+- (id)itemWithURL:(NSString *)url title:(NSString *)title {
+    id item = [[[NSClassFromString(@"WebHistoryItem") alloc] initWithURLString:url title:title ? title : @"" lastVisitedTimeInterval:[NSDate timeIntervalSinceReferenceDate]] autorelease];
+    return item;
+}
+
+// the list of the core is copied into the list of the web view, which Safari saves and shows
+- (void)syncHistory {
+    unsigned serial = yozora_core_history_serial(_core);
+    const char *text = _state == YOZORA_LOAD_COMPLETE ? yozora_core_url(_core) : NULL;
+    // a page that changes its address by script does it in the entry it stands on
+    BOOL moved = text && *text && _entries && !(_entryURL && !strcmp(text, [_entryURL UTF8String]));
+    if (serial == _historySerial && !moved)
+        return;
+    BOOL committed = serial != _historySerial;
+    _historySerial = serial;
+    static char *buffer;
+    static const size_t capacity = 33 * 4096;
+    if (!buffer && !(buffer = malloc(capacity)))
+        return;
+    int entry = 0;
+    int count = yozora_core_history(_core, buffer, capacity, &entry);
+    if (count <= 0 || entry >= count)
+        return;
+    NSMutableArray *urls = [NSMutableArray array];
+    const char *next = buffer;
+    for (int i = 0; i < count; ++i, next += strlen(next) + 1) {
+        NSString *url = [NSString stringWithUTF8String:next];
+        [urls addObject:url ? url : @"about:blank"];
+    }
+    if (text && *text) {
+        NSString *now = [NSString stringWithUTF8String:text];
+        if (now)
+            [urls replaceObjectAtIndex:entry withObject:now];
+    }
+    [_entryURL release];
+    _entryURL = [[urls objectAtIndex:entry] retain];
+    _entries = count;
+    _current = entry;
+    int current;
+    NSArray *items = [self itemsOfListWithCurrent:&current];
+    id list = [[[_document browserView] webView] backForwardList];
+    if (!list)
+        return;
+    if (_base > (int)[items count])
+        _base = (int)[items count];
+    int same = 0;
+    while (same < count && _base + same < (int)[items count] && [[[items objectAtIndex:_base + same] URLString] isEqualToString:[urls objectAtIndex:same]])
+        ++same;
+    id target = nil;
+    if (same == count) {
+        target = [items objectAtIndex:_base + entry];
+        // a new page ends the way forward, also when it is the one that was there
+        if (committed && !yozora_core_can_go_forward(_core)) {
+            for (NSUInteger i = _base + count; i < [items count]; ++i)
+                [list removeItem:[items objectAtIndex:i]];
+        }
+    } else {
+        int keep = _base + same;
+        id dropped = nil;
+        if (keep > 0)
+            [list goToItem:[items objectAtIndex:keep - 1]];
+        else if ([items count]) {
+            dropped = [items objectAtIndex:0];
+            [list goToItem:dropped];
+        }
+        if (entry < same)
+            target = [items objectAtIndex:_base + entry];
+        for (int i = same; i < count; ++i) {
+            NSString *url = [urls objectAtIndex:i], *title = nil;
+            for (id item in items) {
+                if ([[item URLString] isEqualToString:url])
+                    title = [item title];
+            }
+            id item = [self itemWithURL:url title:title];
+            [list addItem:item];
+            if (i == entry)
+                target = item;
+        }
+        if (dropped)
+            [list removeItem:dropped];
+    }
+    if (target && [list currentItem] != target)
+        [list goToItem:target];
+    [_controller _updateBackForward];
+    if (committed && _shown && !_restoreScroll && !yozora_core_scroll_y(_core)) {
+        // a new page starts at its top with the address over it
+        UIScrollView *scroll = YZScroll();
+        if (scroll.contentOffset.y != [self barsHidden:NO])
+            [scroll setContentOffset:CGPointMake(0, [self barsHidden:NO])];
+    }
+}
+
+- (void)recordVisits {
+    yozora_record visit;
+    while (yozora_core_take_visit(_core, &visit)) {
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:visit.url]];
+        NSString *title = [NSString stringWithUTF8String:visit.title];
+        YZWebLock();
+        id item = [[[[_document browserView] webView] backForwardList] currentItem];
+        if ([title length] && [item respondsToSelector:@selector(_setTitle:)])
+            [item _setTitle:title];
+        id history = yozora_private_session() ? nil : [NSClassFromString(@"WebHistory") optionalSharedHistory];
+        if (url && [history respondsToSelector:@selector(_visitedURL:withTitle:method:wasFailure:increaseVisitCount:)])
+            [history _visitedURL:url withTitle:title ? title : @"" method:@"GET" wasFailure:NO increaseVisitCount:YES];
+    }
+}
+
+#pragma mark the place in the window
+
+// how far the scroll view of Safari stands when the address is shown, or gone
+- (CGFloat)barsHidden:(BOOL)hidden {
+    id browser = YZBrowser();
+    CGFloat top = [browser contentFrameInScrollView].origin.y;
+    if (hidden)
+        return top;
+    return [browser interfaceFillsScreen] ? MIN(top, [browser minimumVerticalContentOffset]) : 0;
+}
+
+- (void)layout {
+    UIScrollView *scroll = YZScroll();
+    CGSize size = scroll.bounds.size;
+    if (!_core || size.width < 1 || size.height < 1)
+        return;
+    CGFloat top = [YZBrowser() contentFrameInScrollView].origin.y;
+    CGRect frame = CGRectMake(0, top, size.width, size.height);
+    BOOL turned = fabs(_view.frame.size.width - size.width) >= 1;
+    if (!CGRectEqualToRect(_view.frame, frame)) {
+        // another width replaces the surfaces, so old pixels must go
+        if (turned)
+            [_view clearFrame];
+        _view.frame = frame;
+        if (_shown)
+            [YZBrowser() updateScrollViewContentSize];
+    }
+    // while the address covers a part of the page it is that much lower, so what it pins to its lower edge is seen. it gets its full height
+    // as soon as the address moves, before the space under it comes into sight
+    CGFloat covered = MAX((CGFloat)0, top - scroll.contentOffset.y);
+    BOOL moving = covered > 0.5f && covered < top - [self barsHidden:NO] - 0.5f;
+    CGFloat height = size.height - (moving ? 0 : covered);
+    BOOL typing = [_view isFirstResponder];
+    if (typing && !CGRectIsEmpty(YZKeyboardFrame) && scroll.window) {
+        CGRect keys = [scroll.superview convertRect:[scroll.window convertRect:YZKeyboardFrame fromWindow:nil] fromView:nil];
+        height -= MAX((CGFloat)0, CGRectGetMaxY(scroll.frame) - CGRectGetMinY(keys));
+    }
+    height = MAX((CGFloat)80, floorf(height));
+    float raster = _view.rasterFactor;
+    BOOL first = _coreSize.width < 1;
+    if (!first && fabs(_coreSize.width - size.width) < 1 && fabs(_coreSize.height - height) < 1 && raster == _coreRaster)
+        return;
+    // it gets lower only when the finger let go
+    if (!first && !turned && raster == _coreRaster && height < _coreSize.height && _view.active)
+        return;
+    _coreSize = CGSizeMake(size.width, height);
+    _coreRaster = raster;
+    float scale = _view.contentScaleFactor;
+    yozora_core_resize_display(_core, (unsigned)size.width, (unsigned)height, scale, scale * raster);
+    if (typing)
+        yozora_core_reveal_input(_core);
+}
+
+- (void)show {
+    if (!_core)
+        return;
+    UIScrollView *scroll = YZScroll();
+    UIView *old = [_document browserView];
+    if (!_shown || _view.superview != scroll) {
+        _shown = YES;
+        [self wake];
+        [scroll addSubview:_view];
+        [YZBrowser() updateScrollViewContentSize];
+        if (_loading)
+            [self showProgress:yozora_core_progress(_core)];
+    }
+    // the page moves by itself, the scroll view only carries the address
+    if (scroll.panGestureRecognizer.enabled)
+        scroll.panGestureRecognizer.enabled = NO;
+    if ([scroll respondsToSelector:@selector(pinchGestureRecognizer)] && scroll.pinchGestureRecognizer.enabled)
+        scroll.pinchGestureRecognizer.enabled = NO;
+    if (!old.hidden)
+        old.hidden = YES;
+}
+
+- (void)hide {
+    if (!_shown)
+        return;
+    _shown = NO;
+    _parkedAt = CACurrentMediaTime();
+    [_view stopFling];
+    if ([_view isFirstResponder])
+        [_view resignFirstResponder];
+    [_view removeFromSuperview];
+    [self closeQuestions];
+    UIScrollView *scroll = YZScroll();
+    scroll.panGestureRecognizer.enabled = YES;
+    if ([scroll respondsToSelector:@selector(pinchGestureRecognizer)])
+        scroll.pinchGestureRecognizer.enabled = YES;
+    [(UIView *)[_document browserView] setHidden:NO];
+}
+
+- (void)wake {
+    if (!_parked || !_core)
+        return;
+    _parked = NO;
+    if (!yozora_core_set_suspended(_core, 0)) {
+        [self destroyCore];
+        [self reload];
+    }
+}
+
+// a tab that is not seen rests, and the oldest ones give their memory back: a phone with 512 MB keeps one besides the open page
+- (void)parkAtTime:(CFTimeInterval)time {
+    if (_parked || time - _parkedAt < 1)
+        return;
+    _parkedAt = time;
+    yozora_load_state state = yozora_core_state(_core);
+    if (state == YOZORA_LOAD_LOADING || (_popup && state == YOZORA_LOAD_IDLE))
+        return;
+    _parked = yozora_core_set_suspended(_core, 1) != 0;
+    if (!_parked) {
+        [self destroyCore];
+        return;
+    }
+    NSUInteger limit = [[NSProcessInfo processInfo] physicalMemory] > 700ULL * 1024 * 1024 ? 2 : 1, count = 0;
+    YZSafariPage *oldest = nil;
+    for (YZSafariPage *page in [YZSafariPage pages]) {
+        if (!page->_core || page->_shown)
+            continue;
+        ++count;
+        if (!oldest || page->_parkedAt < oldest->_parkedAt)
+            oldest = page;
+    }
+    if (count > limit)
+        [oldest destroyCore];
+}
+
+- (BOOL)busy {
+    if (!_core)
+        return NO;
+    return CACurrentMediaTime() - _lastScene < 0.2 || _view.active || _state == YOZORA_LOAD_LOADING || yozora_core_painting(_core);
+}
+
+- (void)scrollToTop {
+    [_view stopFling];
+    if (_core)
+        yozora_core_scroll(_core, -yozora_core_scroll_y(_core));
+    [_view syncScrollOffset];
+    [YZScroll() setContentOffset:CGPointMake(0, [self barsHidden:NO]) animated:YES];
+}
+
+- (UIImage *)pictureOfSize:(CGSize)size {
+    CGSize page = _view.bounds.size;
+    if (!_core || !_hasScene || size.width < 1 || size.height < 1 || page.width < 1)
+        return nil;
+    UIGraphicsBeginImageContextWithOptions(size, YES, 0);
+    CGContextRef context = UIGraphicsGetCurrentContext();
+    if (!context)
+        return nil;
+    [_view.backgroundColor setFill];
+    CGContextFillRect(context, CGRectMake(0, 0, size.width, size.height));
+    CGContextScaleCTM(context, size.width / page.width, size.width / page.width);
+    // the pieces of the page meet without lines between them
+    CGContextSetShouldAntialias(context, NO);
+    YZRenderLayer(_view.layer, context);
+    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return image;
+}
+
+#pragma mark every frame
+
+- (void)pumpAtTime:(CFTimeInterval)time {
+    if (!_core)
+        return;
+    if (!_shown)
+        [self parkAtTime:time];
+    if (!_core || _parked)
+        return;
+    [[self retain] autorelease];
+    if (_shown) {
+        [self layout];
+        [self watchQuestions];
+        if (!_core)
+            return;
+        [_view advanceFlingAtTime:time];
+        [_view updateInput];
+    }
+    yozora_media_request media;
+    while (yozora_core_take_media(_core, &media))
+        [self handleMedia:&media];
+    yozora_scene *scene = yozora_core_take_scene(_core);
+    if (scene) {
+        _lastScene = time;
+        _hasScene = YES;
+        [_view showScene:scene];
+        yozora_scene_release(scene);
+    } else if (_shown)
+        [_view syncScrollOffset];
+    [_view showMediaPlayers:[_players allValues] excluding:_video ? _video.mediaID : _leavingVideo];
+    if (_shown)
+        [_view updateSelection];
+    [self followState];
+    if (!_core)
+        return;
+    [self updateFind];
+    [self watchDownloads];
+    if (_popup && yozora_core_close_requested(_core)) {
+        id document = _document;
+        id tabs = [YZBrowser() tabController];
+        // the way back to the page that opened the window, not to the overview
+        if (_shown && [[tabs tabDocuments] indexOfObjectIdenticalTo:_openedFrom] != NSNotFound)
+            [tabs setActiveTabDocument:_openedFrom animated:NO];
+        [tabs closeTabDocument:document animated:NO];
+    }
+}
+
+- (void)followState {
+    yozora_load_state state = yozora_core_state(_core);
+    const char *url = yozora_core_url(_core), *title = yozora_core_title(_core);
+    if (url && *url && !(_url && !strcmp(url, [_url UTF8String]))) {
+        NSString *text = [NSString stringWithUTF8String:url];
+        if (text) {
+            [_url release];
+            _url = [text retain];
+            [_controller setURL:[NSURL URLWithString:text]];
+        }
+    }
+    // Safari empties the names of a new tab once more while it slides in
+    if (_popup && _url && [_controller respondsToSelector:@selector(URL)] && ![_controller URL]) {
+        [_controller setURL:[NSURL URLWithString:_url]];
+        if ([_title length])
+            [_controller setTitle:_title];
+    }
+    if (!title)
+        title = "";
+    if (!_title || strcmp(title, [_title UTF8String])) {
+        NSString *text = [NSString stringWithUTF8String:title];
+        // an empty title while a page loads keeps the old one on the bar
+        if (text && ([text length] || state != YOZORA_LOAD_LOADING)) {
+            [_title release];
+            _title = [text retain];
+            [_controller setTitle:text];
+        }
+    }
+    int before = _state;
+    _state = state;
+    [self syncHistory];
+    if (state == YOZORA_LOAD_LOADING) {
+        [self tellLoading:nil];
+        if (before != YOZORA_LOAD_LOADING)
+            [_view resetZoom];
+        float progress = yozora_core_progress(_core);
+        [_controller setEstimatedProgress:progress];
+        [self showProgress:progress];
+    } else if (_loading) {
+        if (state == YOZORA_LOAD_FAILED)
+            [self loadFailed];
+        else
+            [self finishLoadingFailed:NO];
+    }
+    if (!_core)
+        return;
+    [self recordVisits];
+    BOOL secure = yozora_core_is_secure(_core);
+    if (secure != _secure) {
+        _secure = secure;
+        [_document browserLoadingControllerDidUpdateSecurity:_controller];
+    }
+    if (_restoreScroll && state == YOZORA_LOAD_COMPLETE) {
+        int scroll = _restoreScroll;
+        _restoreScroll = 0;
+        yozora_core_scroll(_core, scroll);
+        if (_shown)
+            [YZScroll() setContentOffset:CGPointMake(0, [self barsHidden:YES])];
+    }
+    // told once, a page that stays white looks like a fault otherwise
+    if (_shown && !_reportedEmpty && !_alert && state == YOZORA_LOAD_COMPLETE && ![YZSettings largeScripts] && yozora_core_empty_page(_core)) {
+        _reportedEmpty = YES;
+        [self askKind:YZAlertScripts title:[self host] message:YZSafariText(@"This page stays empty without its large scripts. They need a lot of memory and make the iPhone slow.")
+              confirm:YZSafariText(@"Allow")];
+    }
+}
+
+- (void)loadFailed {
+    const char *status = yozora_core_status(_core);
+    NSString *text = YZTCore([NSString stringWithUTF8String:status ? status : ""]);
+    // an address without its www or com is tried in the ways Safari has for it
+    NSArray *others = [[YZIvar(_controller, "_fallbackURLs") retain] autorelease];
+    if ([others count]) {
+        [_controller _tryMultipleURLs:others forWebClip:nil];
+        return;
+    }
+    [self finishLoadingFailed:YES];
+    [self tell:text];
+}
+
+#pragma mark questions
+
+- (void)askKind:(int)kind title:(NSString *)title message:(NSString *)message confirm:(NSString *)confirm {
+    _alertKind = kind;
+    _alert = [[UIAlertView alloc] initWithTitle:title message:message delegate:self
+                              cancelButtonTitle:YZSafariText(kind == YZAlertFailure ? @"OK" : kind == YZAlertPlace ? @"Don’t Allow" : @"Cancel")
+                              otherButtonTitles:confirm, nil];
+    if (kind == YZAlertAuth)
+        _alert.alertViewStyle = UIAlertViewStyleLoginAndPasswordInput;
+    [_alert show];
+}
+
+- (void)tell:(NSString *)message {
+    if (!_alert && _shown && [message length])
+        [self askKind:YZAlertFailure title:YZSafariText(@"Cannot Open Page") message:message confirm:nil];
+}
+
+- (void)alertView:(UIAlertView *)alert didDismissWithButtonIndex:(NSInteger)index {
+    if (alert != _alert)
+        return;
+    BOOL confirmed = index != alert.cancelButtonIndex;
+    if (_core && _alertKind == YZAlertAuth) {
+        NSString *user = [[alert textFieldAtIndex:0] text], *password = [[alert textFieldAtIndex:1] text];
+        yozora_core_auth_respond(_core, _alertID, confirmed ? [user ? user : @"" UTF8String] : NULL, confirmed ? [password ? password : @"" UTF8String] : NULL);
+    } else if (_core && _alertKind == YZAlertPlace)
+        yozora_core_geolocation_answer(_core, _alertID, confirmed);
+    else if (_core && _alertKind == YZAlertScripts && confirmed)
+        [self toggleLargeScripts];
+    [_alert autorelease];
+    _alert = nil;
+}
+
+- (BOOL)offersLargeScripts {
+    return _core && ![YZSettings largeScripts] && [[self host] length]
+        && (yozora_core_skipped_scripts(_core) > 0 || yozora_large_scripts_site([[self host] UTF8String]));
+}
+
+- (void)toggleLargeScripts {
+    const char *host = [[self host] UTF8String];
+    if (!host || !_core)
+        return;
+    yozora_large_scripts_set_site(host, !yozora_large_scripts_site(host));
+    [self reload];
+}
+
+- (UIViewController *)root { return YZIvar(YZBrowser(), "_rootViewController"); }
+
+- (void)watchQuestions {
+    char address[4096];
+    int universal = 0;
+    if (yozora_core_take_external(_core, address, sizeof address, &universal)) {
+        if (universal)
+            yozora_core_answer_external(_core, 0);
+        else {
+            NSString *text = [NSString stringWithUTF8String:address];
+            // the phone asks before it calls
+            if ([[text lowercaseString] hasPrefix:@"tel:"])
+                text = [@"telprompt:" stringByAppendingString:[text substringFromIndex:4]];
+            NSURL *url = [NSURL URLWithString:text];
+            if (url)
+                [[UIApplication sharedApplication] openURL:url];
+        }
+    }
+    int accuracy = 0;
+    int wanted = yozora_core_geolocation_wanted(_core, &accuracy);
+    if (wanted && !_location)
+        _location = [[YZLocation alloc] init];
+    [_location updateForCore:_core wanted:wanted != 0 highAccuracy:accuracy != 0];
+    yozora_notification_request notification;
+    while (yozora_core_take_notification_request(_core, &notification))
+        yozora_core_notification_answer(_core, notification.id, 0);
+    if (_alert || _sheet || _control || _picker || [self root].presentedViewController)
+        return;
+    yozora_auth_request auth;
+    if (yozora_core_take_auth(_core, &auth)) {
+        _alertID = auth.id;
+        NSString *message = auth.realm[0] ? [NSString stringWithUTF8String:auth.realm] : nil;
+        [self askKind:YZAlertAuth title:[NSString stringWithUTF8String:auth.host] message:message confirm:YZSafariText(@"Log In")];
+        return;
+    }
+    yozora_geolocation_request place;
+    if (yozora_core_take_geolocation_request(_core, &place)) {
+        _alertID = place.id;
+        [self askKind:YZAlertPlace title:[NSString stringWithUTF8String:place.origin] message:YZSafariText(@"May this website use your current location?")
+              confirm:YZSafariText(@"Allow")];
+        return;
+    }
+    yozora_hit hit;
+    if (yozora_core_take_hit(_core, &hit)) {
+        [self offerHit:&hit];
+        return;
+    }
+    yozora_core *popup = yozora_core_take_popup(_core);
+    if (popup) {
+        [self openPopup:popup];
+        return;
+    }
+    [self watchControls];
+}
+
+- (void)openPopup:(yozora_core *)popup {
+    id document = [[YZBrowser() tabController] openTabDocumentFromTabDocument:_document inBackground:NO animated:YES];
+    YZSafariPage *page = [YZSafariPage takeOverDocument:document];
+    if (!page || page->_core) {
+        yozora_core_destroy_async(popup);
+        return;
+    }
+    page->_popup = YES;
+    page->_openedFrom = _document;
+    [page takeCore:popup];
+    [page tellLoading:nil];
+}
+
+- (void)offerHit:(const yozora_hit *)hit {
+    [_sheetLink release];
+    [_sheetImage release];
+    _sheetLink = hit->link[0] ? [[NSString alloc] initWithUTF8String:hit->link] : nil;
+    _sheetImage = hit->image[0] ? [[NSString alloc] initWithUTF8String:hit->image] : nil;
+    if (!_sheetLink && !_sheetImage)
+        return;
+    _sheet = [[UIActionSheet alloc] initWithTitle:_sheetLink ? _sheetLink : _sheetImage delegate:self cancelButtonTitle:nil destructiveButtonTitle:nil otherButtonTitles:nil];
+    if (_sheetLink) {
+        [_sheet addButtonWithTitle:YZSafariText(@"Open")];
+        [_sheet addButtonWithTitle:YZSafariText(@"Open in New Page")];
+    }
+    if (_sheetImage)
+        [_sheet addButtonWithTitle:YZSafariText(@"Save Image")];
+    [_sheet addButtonWithTitle:YZSafariText(@"Copy")];
+    _sheet.cancelButtonIndex = [_sheet addButtonWithTitle:YZSafariText(@"Cancel")];
+    [_sheet showInView:[YZScroll() superview]];
+}
+
+- (void)actionSheet:(UIActionSheet *)sheet didDismissWithButtonIndex:(NSInteger)index {
+    if (sheet != _sheet)
+        return;
+    NSString *pressed = index >= 0 && index != sheet.cancelButtonIndex ? [sheet buttonTitleAtIndex:index] : nil;
+    [_sheet autorelease];
+    _sheet = nil;
+    NSURL *link = _sheetLink ? [NSURL URLWithString:_sheetLink] : nil;
+    if (!pressed)
+        return;
+    if ([pressed isEqualToString:YZSafariText(@"Open")])
+        [_document loadURL:link userDriven:YES];
+    else if ([pressed isEqualToString:YZSafariText(@"Open in New Page")]) {
+        id document = [[YZBrowser() tabController] openTabDocumentFromTabDocument:_document inBackground:NO animated:YES];
+        [document loadURL:link userDriven:YES];
+    } else if ([pressed isEqualToString:YZSafariText(@"Copy")]) {
+        if (link)
+            [UIPasteboard generalPasteboard].URL = link;
+        else
+            [UIPasteboard generalPasteboard].string = _sheetImage;
+    } else if ([pressed isEqualToString:YZSafariText(@"Save Image")] && _core) {
+        if (!_photos)
+            _photos = [[NSMutableSet alloc] init];
+        [_photos addObject:_sheetImage];
+        yozora_core_download(_core, [_sheetImage UTF8String]);
+    }
+}
+
+// a file the page handed over: a picture goes to the photos when that was asked for, others are shown by the viewer of the system, which has
+// the button for the apps that open them too. the bar of Safari shows how far it is
+- (void)watchDownloads {
+    yozora_download list[8];
+    int count = _shown ? yozora_downloads_list(list, 8) : 0;
+    BOOL running = NO;
+    for (int i = 0; i < count; ++i) {
+        if (list[i].state == YOZORA_DOWNLOAD_RUNNING && !running) {
+            running = YES;
+            float part = list[i].total > 0 ? (float)((double)list[i].received / (double)list[i].total) : 0.5f;
+            if (!_loading)
+                [self showProgress:MAX(0.1f, MIN(0.95f, part))];
+        }
+        if (list[i].state == YOZORA_DOWNLOAD_FAILED) {
+            yozora_download_forget(list[i].id);
+            [self tell:YZTCore([NSString stringWithUTF8String:list[i].error])];
+        }
+        if (list[i].state == YOZORA_DOWNLOAD_DONE && !_opener && ![self root].presentedViewController) {
+            yozora_download_forget(list[i].id);
+            [self openFile:[NSString stringWithUTF8String:list[i].path]];
+        }
+    }
+    if (_fetching && !running && !_loading)
+        [self showProgress:0];
+    _fetching = running;
+}
+
+- (void)openFile:(NSString *)path {
+    UIImage *image = [_photos count] ? [UIImage imageWithContentsOfFile:path] : nil;
+    if (image) {
+        [_photos removeObject:[_photos anyObject]];
+        UIImageWriteToSavedPhotosAlbum(image, nil, NULL, NULL);
+        [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+        return;
+    }
+    _opener = [[UIDocumentInteractionController interactionControllerWithURL:[NSURL fileURLWithPath:path]] retain];
+    _opener.delegate = self;
+    if ([_opener presentPreviewAnimated:YES] || [_opener presentOptionsMenuFromRect:CGRectZero inView:[YZScroll() superview] animated:YES])
+        return;
+    [_opener autorelease];
+    _opener = nil;
+    [self askKind:YZAlertFailure title:[path lastPathComponent] message:YZSafariText(@"No app on this iPhone opens this file.") confirm:nil];
+}
+
+- (UIViewController *)documentInteractionControllerViewControllerForPreview:(UIDocumentInteractionController *)controller {
+    (void)controller;
+    return [self root];
+}
+- (void)documentInteractionControllerDidEndPreview:(UIDocumentInteractionController *)controller {
+    if (controller == _opener) {
+        [_opener autorelease];
+        _opener = nil;
+    }
+}
+- (void)documentInteractionControllerDidDismissOptionsMenu:(UIDocumentInteractionController *)controller {
+    [self documentInteractionControllerDidEndPreview:controller];
+}
+
+- (void)watchControls {
+    yozora_core *core = _core;
+    UIView *host = [YZScroll() superview];
+    static yozora_choice *choice;
+    if (!choice)
+        choice = (yozora_choice *)malloc(sizeof(yozora_choice));
+    if (choice && yozora_core_take_choice(core, choice)) {
+        NSMutableArray *texts = [NSMutableArray array], *flags = [NSMutableArray array];
+        for (int i = 0; i < choice->count; ++i) {
+            NSString *text = [NSString stringWithUTF8String:choice->items[i].text];
+            [texts addObject:text ? text : @""];
+            [flags addObject:[NSNumber numberWithInt:choice->items[i].flags]];
+        }
+        unsigned identifier = choice->id;
+        if (choice->multiple)
+            _control = [[YZPickers presentMultipleChoicesInView:host title:nil texts:texts flags:flags bottomInset:0 completion:^(NSIndexSet *chosen) {
+                [_control release];
+                _control = nil;
+                int indexes[YOZORA_CHOICE_MAX];
+                int count = chosen ? 0 : -1;
+                for (NSUInteger index = [chosen firstIndex]; index != NSNotFound && count < YOZORA_CHOICE_MAX; index = [chosen indexGreaterThanIndex:index])
+                    indexes[count++] = (int)index;
+                yozora_core_choices_respond(core, identifier, indexes, count);
+            }] retain];
+        else
+            _control = [[YZPickers presentChoicesInView:host title:nil texts:texts flags:flags selected:choice->selected bottomInset:0 completion:^(NSInteger index) {
+                [_control release];
+                _control = nil;
+                yozora_core_choice_respond(core, identifier, (int)index);
+            }] retain];
+        return;
+    }
+    yozora_file_request file;
+    if (yozora_core_take_files(core, &file)) {
+        unsigned identifier = file.id;
+        __block YZFilePicker *picker = nil;
+        picker = [[YZFilePicker alloc] initWithHost:[self root] accept:[NSString stringWithUTF8String:file.accept] multiple:file.multiple != 0 bottomInset:0
+                                         completion:^(NSArray *paths) {
+            if (_picker != picker)
+                return;
+            YZFilePicker *done = _picker;
+            _picker = nil;
+            const char *list[64];
+            int count = 0;
+            for (NSString *path in paths) {
+                if (count < 64)
+                    list[count++] = [path fileSystemRepresentation];
+            }
+            yozora_core_files_respond(core, identifier, list, count);
+            [done release];
+        }];
+        _picker = picker;
+        [picker present];
+        return;
+    }
+    yozora_color_request color;
+    if (yozora_core_take_color(core, &color)) {
+        unsigned identifier = color.id;
+        _control = [[YZPickers presentColorInView:host value:[NSString stringWithUTF8String:color.value] bottomInset:0 completion:^(NSString *hex) {
+            [_control release];
+            _control = nil;
+            yozora_core_color_respond(core, identifier, [hex UTF8String]);
+        }] retain];
+        return;
+    }
+    yozora_date_request date;
+    if (yozora_core_take_date(core, &date)) {
+        unsigned identifier = date.id;
+        _control = [[YZPickers presentDateInView:host type:[NSString stringWithUTF8String:date.type] value:[NSString stringWithUTF8String:date.value]
+                                         minimum:date.minimum maximum:date.maximum step:date.step bottomInset:0 completion:^(NSString *value) {
+            [_control release];
+            _control = nil;
+            yozora_core_date_respond(core, identifier, [value UTF8String]);
+        }] retain];
+    }
+}
+
+#pragma mark video and audio
+
+- (void)handleMedia:(const yozora_media_request *)request {
+    if (!_players)
+        _players = [[NSMutableDictionary alloc] init];
+    NSNumber *key = [NSNumber numberWithUnsignedInt:request->id];
+    YZMediaPlayer *player = [_players objectForKey:key];
+    if (request->command == YOZORA_MEDIA_OPEN) {
+        [player shutDown];
+        player = [[[YZMediaPlayer alloc] initWithRequest:request core:_core] autorelease];
+        [_players setObject:player forKey:key];
+        return;
+    }
+    [player handleRequest:request];
+    if (request->command == YOZORA_MEDIA_FULLSCREEN) {
+        if (request->value > 0) {
+            UIViewController *root = [self root];
+            if (!player || !player.videoLayer || _video || !_shown || root.presentedViewController) {
+                yozora_core_media_event(_core, request->id, YOZORA_MEDIA_FULLSCREEN_LEFT, 0, 0);
+                return;
+            }
+            _video = [[YZVideoController alloc] initWithPlayer:player title:player.title];
+            _video.delegate = self;
+            [root presentViewController:_video animated:YES completion:nil];
+        } else if (_video.mediaID == request->id)
+            [self dismissVideoAnimated:YES];
+    }
+    if (request->command == YOZORA_MEDIA_CLOSE) {
+        if (_video && _video.mediaID == request->id)
+            [self dismissVideoAnimated:YES];
+        [_players removeObjectForKey:key];
+    }
+}
+
+- (void)dismissVideoAnimated:(BOOL)animated {
+    if (!_video)
+        return;
+    YZVideoController *controller = _video;
+    _video = nil;
+    controller.delegate = nil;
+    [controller shutDown];
+    unsigned mediaID = controller.mediaID;
+    _leavingVideo = mediaID;
+    [[self root] dismissViewControllerAnimated:animated completion:^{
+        if (_leavingVideo == mediaID)
+            _leavingVideo = 0;
+        [controller release];
+    }];
+}
+
+- (void)videoControllerFinished:(YZVideoController *)controller failed:(BOOL)failed {
+    (void)failed;
+    if (controller != _video)
+        return;
+    unsigned mediaID = controller.mediaID;
+    [self dismissVideoAnimated:YES];
+    if (_core)
+        yozora_core_media_event(_core, mediaID, YOZORA_MEDIA_FULLSCREEN_LEFT, 0, 0);
+}
+
+#pragma mark find on page
+
+- (int)find:(NSString *)text direction:(int)direction {
+    if (!_core)
+        return 0;
+    if (!direction) {
+        if (![text length]) {
+            [self endFind];
+            return 0;
+        }
+        [_findText release];
+        _findText = [text copy];
+        _finding = 1;
+        _view.selectionHidden = YES;
+        yozora_core_find(_core, [text UTF8String], 0);
+        // Safari wants the number at once, the core has it a moment later
+        yozora_find_state state = { 0, 0, 0 };
+        for (int wait = 0; wait < 25 && !state.count; ++wait) {
+            usleep(10000);
+            yozora_core_find_state(_core, &state);
+        }
+        return state.count;
+    }
+    // the search itself already stands on the first place
+    if (_finding == 2)
+        yozora_core_find(_core, [_findText UTF8String], direction);
+    else if (_finding)
+        _finding = 2;
+    return 0;
+}
+
+- (void)endFind {
+    if (!_core || !_finding)
+        return;
+    _finding = 0;
+    _view.selectionHidden = NO;
+    yozora_core_find_clear(_core);
+}
+
+// the answer comes a pass later than Safari expects it, its panel is told again
+- (void)updateFind {
+    if (!_finding || !_shown)
+        return;
+    yozora_find_state state;
+    yozora_core_find_state(_core, &state);
+    id browser = YZBrowser(), address = YZIvar(browser, "_addressView");
+    Ivar count = class_getInstanceVariable(object_getClass(address), "_numberOfTextMatches");
+    Ivar place = class_getInstanceVariable(object_getClass(browser), "_currentFindOnPageResultNumber");
+    if (!count || !place)
+        return;
+    unsigned *shownCount = (unsigned *)((char *)address + ivar_getOffset(count));
+    int *shownPlace = (int *)((char *)browser + ivar_getOffset(place));
+    if (*shownCount == (unsigned)state.count && *shownPlace == state.index - 1)
+        return;
+    *shownCount = (unsigned)state.count;
+    *shownPlace = state.index - 1;
+    id panel = YZIvar(browser, "_browserPanel");
+    if ([panel respondsToSelector:@selector(updateUI)])
+        [panel updateUI];
+}
+
+#pragma mark the page view
+
+- (void)pageView:(YZPageView *)view tappedAtPoint:(CGPoint)point {
+    (void)view;
+    if (_core)
+        yozora_core_tap(_core, (int)point.x, (int)point.y);
+}
+- (void)pageViewDidScroll:(YZPageView *)view { (void)view; }
+- (void)pageViewDidChangeRasterFactor:(YZPageView *)view {
+    (void)view;
+    [self layout];
+}
+- (int)pageView:(YZPageView *)view moveBarsBy:(int)distance {
+    (void)view;
+    UIScrollView *scroll = YZScroll();
+    if (!_shown)
+        return 0;
+    CGFloat from = scroll.contentOffset.y;
+    CGFloat to = MIN([self barsHidden:YES], MAX([self barsHidden:NO], from + distance));
+    if (fabs(to - from) < 0.5f)
+        return 0;
+    [scroll setContentOffset:CGPointMake(0, to)];
+    return (int)lroundf(to - from);
+}
+- (void)pageView:(YZPageView *)view shareText:(NSString *)text fromRect:(CGRect)rect {
+    (void)view;
+    (void)rect;
+    UIActivityViewController *share = [[[UIActivityViewController alloc] initWithActivityItems:[NSArray arrayWithObject:text] applicationActivities:nil] autorelease];
+    [[self root] presentViewController:share animated:YES completion:nil];
+}
+@end
