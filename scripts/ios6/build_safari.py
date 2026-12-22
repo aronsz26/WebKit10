@@ -48,7 +48,7 @@ if 'loader' not in sys.argv:
     print('\n'.join(l[:300] for l in lines[:60]))
     if r.returncode: sys.exit('link failed')
     shutil.rmtree(out, ignore_errors=True); res.mkdir(parents=True)
-    subprocess.run(['rsync', '-a', host+':'+R+'/WebKit6Safari.dylib', str(lib)], check=True)
+    subprocess.run(['rsync', '-az', host+':'+R+'/WebKit6Safari.dylib', str(lib)], check=True)
     subprocess.run(['rsync', '-az', host+':'+R+'/WebKit6Safari.map', 'build/armv7/WebKit6Safari.map'], check=True)
     subprocess.run(['cp', str(lib), 'build/armv7/WebKit6Safari.unstripped'], check=True)
     subprocess.run([TC+'/strip', '-x', '-S', str(lib)], check=True); subprocess.run([TC+'/ldid', '-S', str(lib)], check=True)
