@@ -45,6 +45,12 @@ If Safari crashes three times right after starting, it goes back to Apple's engi
 - After a fast scroll the page can stay white for a moment
 - Not tested yet: landscape, file uploads, signing in to sites, long everyday use
 
+## Installation
+
+Get the `.deb` from the [releases](https://github.com/aronsz26/WebKit6/releases) and install it with iFile, or over ssh with `dpkg -i`. Then close Safari in the app switcher and open it again. No respring needed.
+
+Removing the package in Cydia brings back the stock Safari and deletes the cookies and data of the new engine.
+
 ## How it works
 
 iOS 6 apps talk to WebKit through an old interface that current WebKit no longer has, so the system copy cannot be replaced. Safari itself is split cleanly, though: one class loads pages, one is a tab, one is the interface. A small Substrate loader opens the new engine in Safari only, hooks these classes, puts its own page view where Apple's web view was and keeps the tab's back and forward list in sync. Safari does the rest as it always did.
@@ -74,10 +80,10 @@ bash scripts/build_text_deps.sh ios
 bash scripts/build_webcore_ios.sh webcore  # its last step, yozora-js, fails to link, that is fine
 ninja -C "$YOZORA_WEBCORE_IOS_BUILD/armv7" YozoraCore
 python3 scripts/ios6/build_safari.py
-scripts/ios6/install.sh root@iphone
+scripts/ios6/build_deb.sh
 ```
 
-The color emoji font is not part of this repository, because Apple's emoji pictures may not be passed on, see `app/NOTICE-Emoji.txt`. `scripts/ios6/uninstall.sh` removes everything again.
+The package ends up in `out/`. Emoji are Google's Noto Color Emoji, because Apple's pictures may not be passed on.
 
 ## Credits and license
 
