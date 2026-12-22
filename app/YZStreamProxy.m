@@ -97,6 +97,10 @@ static void YZFilesRelease(void *context) {
     config.user_agent = yozora_user_agent();
     // avplayer before ios 10 answers -11800 for ext-x-map, the proxy converts the segments
     config.transmux_fmp4 = [AVPlayer instancesRespondToSelector:NSSelectorFromString(@"setAutomaticallyWaitsToMinimizeStalling:")] ? 0 : 1;
+#ifdef YZ_RELAY_SOCKET
+    config.relay_socket = YZ_RELAY_SOCKET;
+    config.relay_port = YZ_RELAY_PORT;
+#endif
     yozora_proxy_status status = yozora_proxy_start(&config, &_proxy);
     if (status != YOZORA_PROXY_OK) {
         NSLog(@"yozora: the stream proxy did not start (%d)", (int)status);

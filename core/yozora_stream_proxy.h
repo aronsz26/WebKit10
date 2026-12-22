@@ -32,6 +32,10 @@ typedef struct {
     const char *user_agent;
     /* 1 for avplayer before ios 10: playlists with ext-x-map lose it and their segments become mpeg-ts, h264 and aac only */
     int transmux_fmp4;
+    /* where the process may not listen on a port (the sandbox of safari): it listens on this file instead and a helper
+       outside hands on what arrives at relay_port. NULL to listen on a port of its own */
+    const char *relay_socket;
+    int relay_port;
 } yozora_proxy_config;
 
 #define YOZORA_PROXY_MAX_STREAMS 16

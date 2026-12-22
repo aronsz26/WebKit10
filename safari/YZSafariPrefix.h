@@ -15,3 +15,6 @@ NSString *YZSafariHome(void);
 #define mainBundle yz_mainBundle
 #define standardUserDefaults yz_standardUserDefaults
 #endif
+// the sandbox of safari takes no port, safari/relay stands on this one
+#define YZ_RELAY_SOCKET "/private/var/lib/webkit6/data/stream"
+#define YZ_RELAY_PORT 28627

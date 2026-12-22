@@ -71,4 +71,11 @@ subprocess.run(['ssh', host, 'cd '+R+' && '+LD+' -dylib -install_name /Library/M
 subprocess.run(['rsync', '-a', host+':'+R+'/loader.dylib', str(small)], check=True); subprocess.run([TC+'/ldid', '-S', str(small)], check=True)
 (sub/'WebKit6Safari.plist').write_text('{ Filter = { Bundles = ( "com.apple.mobilesafari" ); }; }\n')
 pane = out/'Preferences'; pane.mkdir(exist_ok=True); [shutil.copy('safari/loader/'+n, pane/n) for n in ('WebKit6.plist', 'WebKit6.png', 'WebKit6@2x.png')]
+# the relay for videos
+relay = out/'relay'; relay.mkdir(exist_ok=True); tool = relay/'webkit6-relay'; o = objdir/'relay.o'
+subprocess.run(base+['-Os', '-Wall', '-Wextra', '-c', 'safari/relay/relay.c', '-o', str(o)], check=True)
+subprocess.run(['rsync', '-a', str(o), host+':'+R+'/relay.o'], check=True)
+subprocess.run(['ssh', host, 'cd '+R+' && '+LD+' -execute -arch armv7 -iphoneos_version_min 5.0 -sdk_version 6.1 -syslibroot '+shlex.quote(rel(SDK))+' -o webkit6-relay '+shlex.quote(rel(SDK))+'/usr/lib/crt1.3.1.o relay.o -lSystem'], check=True)
+subprocess.run(['rsync', '-a', host+':'+R+'/webkit6-relay', str(tool)], check=True); subprocess.run([TC+'/ldid', '-S', str(tool)], check=True)
+shutil.copy('safari/relay/com.aronsz26.webkit6.relay.plist', relay)
 print(res, sum(p.stat().st_size for p in res.rglob('*') if p.is_file())//1024//1024, 'MB, library', lib.stat().st_size//1024//1024, 'MB')

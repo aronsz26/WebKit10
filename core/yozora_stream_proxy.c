@@ -18,6 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -1269,17 +1271,31 @@ yozora_proxy_status yozora_proxy_start(const yozora_proxy_config *config, yozora
         free(proxy);
         return YOZORA_PROXY_SYSTEM;
     }
-    proxy->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (proxy->listen_fd < 0) goto failed;
-    setsockopt(proxy->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    memset(&address, 0, sizeof address);
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = 0;
-    if (bind(proxy->listen_fd, (struct sockaddr *)&address, sizeof address) != 0 || listen(proxy->listen_fd, 16) != 0 ||
-        getsockname(proxy->listen_fd, (struct sockaddr *)&address, &size) != 0)
-        goto failed;
-    proxy->port = ntohs(address.sin_port);
+    proxy->listen_fd = -1;
+    if (config->relay_socket) {
+        struct sockaddr_un file;
+        memset(&file, 0, sizeof file);
+        file.sun_family = AF_UNIX;
+        if (strlen(config->relay_socket) >= sizeof file.sun_path) goto failed;
+        snprintf(file.sun_path, sizeof file.sun_path, "%s", config->relay_socket);
+        proxy->listen_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (proxy->listen_fd < 0) goto failed;
+        unlink(file.sun_path);
+        if (bind(proxy->listen_fd, (struct sockaddr *)&file, sizeof file) != 0 || chmod(file.sun_path, 0600) != 0 || listen(proxy->listen_fd, 16) != 0) goto failed;
+        proxy->port = config->relay_port;
+    } else {
+        proxy->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (proxy->listen_fd < 0) goto failed;
+        setsockopt(proxy->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        memset(&address, 0, sizeof address);
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = 0;
+        if (bind(proxy->listen_fd, (struct sockaddr *)&address, sizeof address) != 0 || listen(proxy->listen_fd, 16) != 0 ||
+            getsockname(proxy->listen_fd, (struct sockaddr *)&address, &size) != 0)
+            goto failed;
+        proxy->port = ntohs(address.sin_port);
+    }
     if (pthread_create(&proxy->acceptor, NULL, accept_main, proxy) != 0) goto failed;
     proxy->acceptor_started = 1;
     *out = proxy;
