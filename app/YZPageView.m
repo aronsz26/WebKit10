@@ -191,6 +191,8 @@ typedef struct {
         [self resignFirstResponder];
 }
 
+- (float)zoomScale { return _zoom.scale; }
+
 - (BOOL)flinging {
     return _flingVelocity != 0 || _flingVelocityX != 0;
 }

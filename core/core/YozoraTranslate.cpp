@@ -10,8 +10,11 @@
 #include <JavaScriptCore/JSCJSValueInlines.h>
 #include <JavaScriptCore/JSString.h>
 #include <curl/curl.h>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #if defined(YOZORA_DARWIN)
@@ -64,6 +67,55 @@ extern "C" char* yozora_core_run_script(yozora_core* core, const char* script)
     if (!copy)
         return nullptr;
     std::memcpy(copy, result.c_str(), result.size() + 1);
+    return copy;
+}
+
+namespace {
+struct Evaluation {
+    std::mutex lock;
+    std::condition_variable done;
+    std::string text;
+    bool finished { false };
+    bool answered { false };
+};
+}
+
+extern "C" char* yozora_core_evaluate(yozora_core* core, const char* script, int timeout_ms)
+{
+    if (!core || !script)
+        return nullptr;
+    // the core thread may come to it after the caller gave up, so both hold it
+    auto state = std::make_shared<Evaluation>();
+    YozoraCoreThread::post([core, state, source = std::string(script)] {
+        std::string result;
+        bool answered = false;
+        RefPtr frame = yozora_core_is_live(core) && core->page ? core->page->localMainFrame() : nullptr;
+        if (frame) {
+            JSC::JSValue value = frame->script().executeScriptIgnoringException(String::fromUTF8(source.c_str()), JSC::SourceTaintedOrigin::Untainted, true);
+            if (value && (value.isString() || value.isNumber() || value.isBoolean())) {
+                JSC::JSLockHolder lock(commonVM());
+                if (auto* global = frame->script().globalObject(mainThreadNormalWorldSingleton())) {
+                    auto text = value.toWTFString(global).utf8();
+                    result.assign(text.data(), text.length());
+                    answered = true;
+                }
+            }
+        }
+        std::lock_guard<std::mutex> guard(state->lock);
+        state->text = std::move(result);
+        state->answered = answered;
+        state->finished = true;
+        state->done.notify_all();
+    });
+    YozoraCoreThread::wake();
+    if (timeout_ms <= 0)
+        return nullptr;
+    std::unique_lock<std::mutex> guard(state->lock);
+    if (!state->done.wait_for(guard, std::chrono::milliseconds(timeout_ms), [&] { return state->finished; }) || !state->answered)
+        return nullptr;
+    char* copy = static_cast<char*>(std::malloc(state->text.size() + 1));
+    if (copy)
+        std::memcpy(copy, state->text.c_str(), state->text.size() + 1);
     return copy;
 }
 

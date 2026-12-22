@@ -68,6 +68,7 @@
 #include "EventNames.h"
 #include "KeyboardEvent.h"
 #include "LocalFrame.h"
+#include "PolicyChecker.h"
 #include "LocalFrameInlines.h"
 #include "LocalFrameView.h"
 #include "MIMETypeRegistry.h"
@@ -599,14 +600,14 @@ public:
             loader->setCustomNavigatorPlatform("MacIntel"_s);
         return WTF::move(loader);
     }
-    void dispatchDecidePolicyForNavigationAction(const NavigationAction& action, const ResourceRequest& request, const ResourceResponse&, FormState*, const String&, std::optional<NavigationIdentifier>, std::optional<HitTestResult>&&, bool, NavigationUpgradeToHTTPSBehavior, SandboxFlags, PolicyDecisionMode, FramePolicyFunction&& decision) final
+    void dispatchDecidePolicyForNavigationAction(const NavigationAction& action, const ResourceRequest& request, const ResourceResponse&, FormState*, const String&, std::optional<NavigationIdentifier>, std::optional<HitTestResult>&&, bool, NavigationUpgradeToHTTPSBehavior, SandboxFlags, PolicyDecisionMode mode, FramePolicyFunction&& decision) final
     {
         // a link to a .user.js file is offered to the person as an install, the page does not open it as text
         if (m_frame.isMainFrame() && request.httpMethod() == "GET"_s && YozoraUserscripts::offer(request.url())) {
             decision(PolicyAction::Ignore);
             return;
         }
-        if (core_offer_external(m_core, action, request, m_frame.isMainFrame(), decision))
+        if (core_offer_external(m_core, action, request, m_frame.isMainFrame(), mode == PolicyDecisionMode::Asynchronous, decision))
             return;
         bool allowed = canHandleRequest(request) && request.url().user().isEmpty() && request.url().password().isEmpty() && request.url().string().length() < 4096;
         if (!allowed)
@@ -643,6 +644,7 @@ public:
         decision(PolicyAction::Ignore);
         FrameLoadRequest load(m_frame, ResourceRequest(request));
         load.setIsRequestFromClientOrUserInput();
+        m_core.window_link = m_core.ask_navigation && m_frame.isMainFrame();
         m_frame.loader().load(WTF::move(load));
     }
     void dispatchDidStartProvisionalLoad() final

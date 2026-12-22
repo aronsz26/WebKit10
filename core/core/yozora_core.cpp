@@ -657,7 +657,7 @@ extern "C" void yozora_core_expect_oauth(yozora_core* core, const char* state)
     pthread_mutex_unlock(&core->lock);
 }
 
-bool core_offer_external(yozora_core& core, const NavigationAction& action, const ResourceRequest& request, bool main_frame, CompletionHandler<void(PolicyAction)>& decision)
+bool core_offer_external(yozora_core& core, const NavigationAction& action, const ResourceRequest& request, bool main_frame, bool may_wait, CompletionHandler<void(PolicyAction)>& decision)
 {
     if (!current_options().external_links)
         return false;
@@ -687,6 +687,20 @@ bool core_offer_external(yozora_core& core, const NavigationAction& action, cons
         }
         pthread_mutex_unlock(&core.lock);
     }
+    if (core.ask_navigation && main_frame && request.url().protocolIsInHTTPFamily()) {
+        bool link = action.type() == NavigationType::LinkClicked || std::exchange(core.window_link, false) || action.processingUserGesture();
+        if (!may_wait)
+            return false;
+        core_resolve_external(core, PolicyAction::Ignore);
+        pthread_mutex_lock(&core.lock);
+        core.shared.external_url = text.data();
+        core.shared.external_universal = true;
+        core.shared.external_kind = action.type() == NavigationType::FormSubmitted ? YOZORA_NAVIGATION_FORM : link ? YOZORA_NAVIGATION_LINK : YOZORA_NAVIGATION_OTHER;
+        core.shared.external_pending = true;
+        pthread_mutex_unlock(&core.lock);
+        core.external_decision = WTF::move(decision);
+        return true;
+    }
     if (!action.processingUserGesture())
         return false;
     std::string page;
@@ -703,6 +717,7 @@ bool core_offer_external(yozora_core& core, const NavigationAction& action, cons
     pthread_mutex_lock(&core.lock);
     core.shared.external_url = text.data();
     core.shared.external_universal = universal;
+    core.shared.external_kind = YOZORA_NAVIGATION_LINK;
     core.shared.external_pending = true;
     pthread_mutex_unlock(&core.lock);
     if (universal)
@@ -738,6 +753,22 @@ extern "C" int yozora_core_take_external(yozora_core* core, char* url, size_t ca
     if (wanted && !fits && held)
         yozora_core_answer_external(core, 0);
     return fits ? 1 : 0;
+}
+
+extern "C" void yozora_core_ask_navigation(yozora_core* core, int enabled)
+{
+    if (core)
+        core->ask_navigation = enabled != 0;
+}
+
+extern "C" yozora_navigation_kind yozora_core_external_kind(yozora_core* core)
+{
+    if (!core)
+        return YOZORA_NAVIGATION_OTHER;
+    pthread_mutex_lock(&core->lock);
+    auto kind = core->shared.external_kind;
+    pthread_mutex_unlock(&core->lock);
+    return kind;
 }
 
 extern "C" void yozora_core_answer_external(yozora_core* core, int opened)
@@ -1823,6 +1854,17 @@ extern "C" int yozora_core_scroll(yozora_core* core, int delta_y)
         YozoraCoreThread::wake();
     }
     return moved;
+}
+
+extern "C" void yozora_core_scroll_range(yozora_core* core, int* minimum, int* maximum)
+{
+    *minimum = *maximum = 0;
+    if (!core)
+        return;
+    pthread_mutex_lock(&core->lock);
+    *minimum = core->shared.scroll_min;
+    *maximum = std::max(core->shared.scroll_min, core->shared.scroll_max);
+    pthread_mutex_unlock(&core->lock);
 }
 
 extern "C" void yozora_core_read_scroll_state(yozora_core* core, yozora_scroll_state* state)

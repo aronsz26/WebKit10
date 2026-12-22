@@ -29,7 +29,7 @@
          bytes = bytes + 2 * guardSize;
      }
      auto result = MmapSpan<uint8_t>::mmap(address, bytes, protection, flags, fd);
-+#if OS(DARWIN) && PLATFORM(YOZORA) && CPU(ARM64)
++#if OS(DARWIN) && PLATFORM(YOZORA)
 +    // a process without the jit right of the kernel gets EINVAL for MAP_JIT. the executable pool is then an ordinary mapping, and the separated
 +    // heaps of the executable allocator make its executable view and its writable view
 +    if (!result && executable && (flags & MAP_EXECUTABLE_FOR_JIT)) {

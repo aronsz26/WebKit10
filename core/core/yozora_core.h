@@ -130,6 +130,12 @@ int yozora_core_take_external(yozora_core *core, char *url, size_t capacity, int
 /* the answer for a universal link: 1 when an app opened it, so the page stays, 0 to load it in the page. an answer
    when no link waits (the page moved on, stopped or closed meanwhile) does nothing */
 void yozora_core_answer_external(yozora_core *core, int opened);
+/* for an interface that has to be asked before the page goes anywhere, as the delegate of a UIWebView is: every new address of the main frame, a
+   redirect included, waits as a universal link does. a history step, a reload and a jump inside the page do not wait. kind says what
+   the last address taken was */
+typedef enum { YOZORA_NAVIGATION_LINK, YOZORA_NAVIGATION_FORM, YOZORA_NAVIGATION_OTHER } yozora_navigation_kind;
+void yozora_core_ask_navigation(yozora_core *core, int enabled);
+yozora_navigation_kind yozora_core_external_kind(yozora_core *core);
 /* window.close requested by a page, the interface dismisses and destroys the window */
 int yozora_core_close_requested(yozora_core *core);
 /* returns 0 with a text for an address that cannot be a page, an address the page core refuses later ends in the failed state */
@@ -163,6 +169,8 @@ yozora_scene *yozora_core_take_scene(yozora_core *core);
 /* moves the wanted scroll position at once and returns the distance moved, smaller than delta_y at the ends
    of the page. the page follows at its next pass */
 int yozora_core_scroll(yozora_core *core, int delta_y);
+/* how far the page can scroll, both ends as yozora_core_scroll_y counts */
+void yozora_core_scroll_range(yozora_core *core, int *minimum, int *maximum);
 /* a finger tap in view points: touchstart and touchend, followed by a click unless the page cancels the tap */
 void yozora_core_tap(yozora_core *core, int x, int y);
 /* a finger of a drag, in view points, as page touch events (touchstart, touchmove, touchend, touchcancel):
@@ -239,6 +247,9 @@ int yozora_core_take_visit(yozora_core *core, yozora_record *visit);
    free */
 const char *yozora_translate_script(void);
 char *yozora_core_run_script(yozora_core *core, const char *script);
+/* the same among the scripts of the page itself, which share what it keeps. a number and a boolean come as text too, as UIWebView gives them.
+   waits timeout_ms at most: a page that is busy for longer runs the script later and the answer is lost, 0 does not wait at all */
+char *yozora_core_evaluate(yozora_core *core, const char *script, int timeout_ms);
 /* a POST over https with the core roots (TLS 1.2 and newer on every ios, whatever the system offers). returns
    the status of the answer, or -1 and a failure text. free the answer with free. it blocks, call it from a
    thread of its own */

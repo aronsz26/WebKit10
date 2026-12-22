@@ -65,6 +65,10 @@ struct yozora_core {
     // the navigation to an address of another site that waits until the interface says whether an app opened it as a
     // universal link. core thread only; resolved at the next decision, a stop, a new load and the destroy
     WTF::CompletionHandler<void(WebCore::PolicyAction)> external_decision;
+    // every new address of the main frame waits for the interface, see yozora_core_ask_navigation
+    std::atomic<bool> ask_navigation { false };
+    // a link that asked for a window of its own is opened here, the load that follows is still the link
+    bool window_link { false };
     // the page is shown as a desktop browser would: the user agent and the layout width follow it for each new site
     bool desktop { false };
     // the search the find bar runs: its text and the place of the current match, counted by the core
@@ -142,6 +146,7 @@ struct yozora_core {
         // a link for another app, until the interface takes it
         bool external_pending { false };
         bool external_universal { false };
+        yozora_navigation_kind external_kind { YOZORA_NAVIGATION_OTHER };
         std::string external_url;
         std::string oauth_state;
         yozora_load_state state { YOZORA_LOAD_IDLE };
@@ -290,7 +295,7 @@ yozora_core* core_create_popup(yozora_core&, WebCore::LocalFrame&, bool keep_ope
 void core_nav_started(yozora_core&, const WTF::URL&);
 // core thread only: hands a followed link to the interface when another app should get it first. true when the
 // navigation was taken: dropped for a scheme of another app, held in decision for a universal link
-bool core_offer_external(yozora_core&, const WebCore::NavigationAction&, const WebCore::ResourceRequest&, bool main_frame, WTF::CompletionHandler<void(WebCore::PolicyAction)>& decision);
+bool core_offer_external(yozora_core&, const WebCore::NavigationAction&, const WebCore::ResourceRequest&, bool main_frame, bool may_wait, WTF::CompletionHandler<void(WebCore::PolicyAction)>& decision);
 void core_nav_redirected(yozora_core&, WebCore::LocalFrame&, const WTF::URL&);
 // the entries the open document made itself, YozoraPageClient.cpp
 int core_history_back_offset(yozora_core&);
