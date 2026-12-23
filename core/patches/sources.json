@@ -867,6 +867,25 @@
       "after": "dab6815e10ab2353e6d57c74a1b18136074e0c6444cee9bbd367cbd82bb67f3e"
     }
   ],
+  "webkit-ios10-fonts": [
+    {
+      "path": "Source/ThirdParty/skia/src/ports/SkFontHost_FreeType.cpp",
+      "before": "8b2f9049ba47e77370ae0426b515d4550b60c8d42af08b3bfac5da2c375fe13a",
+      "after": "501c98c63845e24a742a540b798b55213643fc696032d273fd092e5a21225f57"
+    }
+  ],
+  "webkit-ios10-tracking": [
+    {
+      "path": "Source/WebCore/platform/graphics/skia/FontSkia.cpp",
+      "before": "873d78e8dde301c0e953bc68011292c5a455d375d69971e400403ffe9e62967b",
+      "after": "53ec1a56a2931af5bc002861499cffd04bc7e78617a6272db9e9abfbeb8dcb96"
+    },
+    {
+      "path": "Source/WebCore/platform/graphics/skia/SkiaHarfBuzzFont.cpp",
+      "before": "ebc492aa81de6a52640f9807b45cba441c1cb217ddbe584ffd57a5f30847e06f",
+      "after": "226089f434669ba5202313a6340202501d8b7285fee3c57f73cbf926e552e50f"
+    }
+  ],
   "webkit-ios10-worker": [
     {
       "path": "Source/WebCore/workers/WorkerRunLoop.cpp",
