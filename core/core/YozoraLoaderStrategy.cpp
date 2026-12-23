@@ -7,6 +7,7 @@
 #include "PolicyContainer.h"
 #include "CachedResource.h"
 #include "Document.h"
+#include "DocumentLoader.h"
 #include "DocumentPage.h"
 #include "YozoraCookies.h"
 #include "YozoraHttpCache.h"
@@ -619,6 +620,16 @@ private:
         start();
     }
 
+    static bool hand_to_app(ResourceLoader& loader, const URL& next)
+    {
+        RefPtr frame = loader.frame();
+        RefPtr document = loader.documentLoader();
+        if (!frame || !frame->isMainFrame() || !document || loader.request().requester() != ResourceRequestRequester::Main)
+            return false;
+        auto* core = yozora_core_for_page(frame->page());
+        return core && core_offer_redirect(*core, document->triggeringAction(), next);
+    }
+
     void handle_response(CurlRequest& request, CurlResponse&& response)
     {
         Ref protectedThis { *this };
@@ -634,6 +645,8 @@ private:
                 return fail(load_error(loader->url(), 1, "Too many redirects"_s));
             ResourceRequest redirected(loader->request());
             URL next(loader->url(), parsed.httpHeaderField(HTTPHeaderName::Location));
+            if (next.isValid() && !next.protocolIsInHTTPFamily() && hand_to_app(*loader, next))
+                return fail(load_error(next, 14, "The address belongs to another app"_s));
             if (!next.isValid() || !next.protocolIsInHTTPFamily() || !next.user().isEmpty() || !next.password().isEmpty())
                 return fail(load_error(next, 2, "Redirect URL is not allowed"_s));
             if (!protocolHostAndPortAreEqual(loader->url(), next)) {

@@ -319,6 +319,9 @@ void core_nav_started(yozora_core&, const WTF::URL&);
 // core thread only: hands a followed link to the interface when another app should get it first. true when the
 // navigation was taken: dropped for a scheme of another app, held in decision for a universal link
 bool core_offer_external(yozora_core&, const WebCore::NavigationAction&, const WebCore::ResourceRequest&, bool main_frame, bool may_wait, WTF::CompletionHandler<void(WebCore::PolicyAction)>& decision);
+// core thread only: the same for a followed link whose server answers with the address of another app (apps.apple.com).
+// true when the interface got it, the load then ends with code 14 and the shown page stays
+bool core_offer_redirect(yozora_core&, const WebCore::NavigationAction&, const WTF::URL&);
 void core_nav_redirected(yozora_core&, WebCore::LocalFrame&, const WTF::URL&);
 // the entries the open document made itself, YozoraPageClient.cpp
 int core_history_back_offset(yozora_core&);

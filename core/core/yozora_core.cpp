@@ -750,6 +750,24 @@ bool core_offer_external(yozora_core& core, const NavigationAction& action, cons
     return true;
 }
 
+bool core_offer_redirect(yozora_core& core, const NavigationAction& action, const URL& url)
+{
+    // only after a tap, a page must not open apps on its own
+    if (!current_options().external_links || !action.processingUserGesture())
+        return false;
+    auto text = url.string().utf8();
+    if (yozora_address_external(text.data(), nullptr) != YOZORA_EXTERNAL_SCHEME)
+        return false;
+    pthread_mutex_lock(&core.lock);
+    core.shared.external_url = text.data();
+    core.shared.external_universal = false;
+    core.shared.external_kind = YOZORA_NAVIGATION_LINK;
+    core.shared.external_pending = true;
+    pthread_mutex_unlock(&core.lock);
+    core_nav_downloaded(core);
+    return true;
+}
+
 extern "C" int yozora_core_take_external(yozora_core* core, char* url, size_t capacity, int* universal)
 {
     if (!url || !capacity || !universal)
