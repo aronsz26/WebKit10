@@ -1,0 +1,6 @@
+#!/bin/sh
+# the engine is arm64 only
+case "$(uname -m)" in
+iPhone5,*|iPad2,*|iPad3,*) echo "WebKit10 needs a 64-bit device, this one is 32-bit."; exit 1;;
+esac
+exit 0

@@ -1,0 +1,5 @@
+#!/bin/sh
+case "$1" in
+remove|purge) rm -rf /private/var/lib/webkit10 /var/mobile/Library/Preferences/com.aronsz26.webkit10.safari*;;
+esac
+exit 0

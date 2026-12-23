@@ -1,0 +1,7 @@
+#!/bin/sh
+D=/private/var/lib/webkit10
+mkdir -p $D/data
+chown mobile:mobile $D/data
+chmod 700 $D/data
+echo "Close Safari in the app switcher and open it again."
+exit 0
