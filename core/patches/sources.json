@@ -852,5 +852,33 @@
       "before": "3cfdc1e3212982e3e202af16e9c3e5909d41f274b5a48ae22259672a0db32528",
       "after": "a20d0c38b21121d40abe8cf1b00385f31ca70358012c679092029f8878e24294"
     }
+  ],
+  "webkit-ios10": [
+    {
+      "path": "Source/JavaScriptCore/llint/LowLevelInterpreter.cpp",
+      "before": "84e6f59d44ad90e03ff04192fbb654eff2a1467ce9a28d1037dd8db4daacfa3d",
+      "after": "8e7078a9b76901394690ea304b9ea59c2b1a76bed5256e28098bad8fb8ffa246"
+    }
+  ],
+  "webkit-ios10-touch": [
+    {
+      "path": "Source/WebCore/page/Navigator.cpp",
+      "before": "b3fe678a3691f87912e900bb70d37f63adbe0d8bf4d78a6953d90570258113d2",
+      "after": "dab6815e10ab2353e6d57c74a1b18136074e0c6444cee9bbd367cbd82bb67f3e"
+    }
+  ],
+  "webkit-ios10-worker": [
+    {
+      "path": "Source/WebCore/workers/WorkerRunLoop.cpp",
+      "before": "b42fee27e96b61816a93d21e681f2043b96ffdededd5b93975a8bcc87802bc84",
+      "after": "336799f1d07ef6d0b76ca3effe47b9c01596a1c6d8ca3b5f5b5565babf387050"
+    }
+  ],
+  "webkit-ios10-loadlog": [
+    {
+      "path": "Source/WebCore/loader/DocumentLoader.cpp",
+      "before": "e2c058fdc48dbeb92df931cf6a5fc69a0958294f8d913afb131ac4303a366a3f",
+      "after": "64a9a59fa229669f2ec55494d282d38ad37f9590dbbc711f02e29436d19bf3d4"
+    }
   ]
 }
