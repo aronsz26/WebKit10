@@ -928,6 +928,41 @@
       "after": "c33c341d3b38abca7ebc8a67f4bc7bbceca3cea26753840ee3121147cbac6433"
     }
   ],
+  "webkit-ios10-retry": [
+    {
+      "path": "Source/WebCore/platform/network/curl/CurlRequest.h",
+      "before": "07cbc093e5d1cabba4ad2ddec3494463f9fb06408457d487a8eb7b4a7bc1bcf5",
+      "after": "3c6ea05dda418b22de7d5d9b283aa0496106035892da2b4f36c6d6f215ae9dae"
+    }
+  ],
+  "webkit-ios10-retry2": [
+    {
+      "path": "Source/WebCore/platform/network/curl/CurlRequest.cpp",
+      "before": "31add825ef56fdd78804e2d18b0b7a4cfaf5637c6c7881268052db8ec95bd2f8",
+      "after": "1ae9916b5328f54f29941b578375d05af31aa7ba8880adbed417fd816721d261"
+    }
+  ],
+  "webkit-ios10-cookies": [
+    {
+      "path": "Source/WebCore/platform/network/curl/CookieJarDB.cpp",
+      "before": "563e3741e5aede3f6563ef826374eec2d4d530c4f2592c4d31d096786addb64c",
+      "after": "f495dc1c9abd7c3ac268a8f9cbf80f47605dcc14b045fb72062438e5fa294eb8"
+    }
+  ],
+  "webkit-ios10-cookies2": [
+    {
+      "path": "Source/WebCore/platform/network/curl/CookieJarDB.h",
+      "before": "e929881eaaa57395a08d2b075b7903c5378f33502d280711ceabf946b039d9de",
+      "after": "c568ac190bf19391608035ff836ab9b42cfbfdecd5e358be38b687bd588326a8"
+    }
+  ],
+  "webkit-ios10-verbindungen": [
+    {
+      "path": "Source/WebCore/platform/network/curl/CurlContext.h",
+      "before": "e4663b08782ed9b5998c059a3d4f499160399134f46756f26e001aebcec89c6d",
+      "after": "651415c58aef72744c8f89f95e18eaff45b1636f8fd25bbe2c370ced7b895206"
+    }
+  ],
   "webkit-ios10-bloecke": [
     {
       "path": "Source/JavaScriptCore/heap/FastMallocAlignedMemoryAllocator.cpp",
