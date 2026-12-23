@@ -977,6 +977,27 @@
       "after": "82c1f5084a82408f0dafd44eb26853a41238b74b10332499233a5c7bb4eaeca7"
     }
   ],
+  "webkit-ios10-maus": [
+    {
+      "path": "Source/WebCore/page/EventHandler.cpp",
+      "before": "28fe656ae42de397a5a2782198cdcbc13662b01419917e1fb005e85d03e65fe1",
+      "after": "4c61726ec51ca7786de7564286660fb2b10b5ee0828155bb940ddc52c696e463"
+    }
+  ],
+  "webkit-ios10-leisten": [
+    {
+      "path": "Source/WebCore/rendering/RenderScrollbar.cpp",
+      "before": "79b83b0c90c8ac3a53cd82419337046cdc35cff05127cf04e90d5bbafa2dbe14",
+      "after": "007d597a0781938733a5f03dc9026f51adb258d639ca27b1ea4b2ad8253a4966"
+    }
+  ],
+  "webkit-ios10-leisten2": [
+    {
+      "path": "Source/WebCore/rendering/RenderLayerScrollableArea.cpp",
+      "before": "9314989da6d161ecf081dc5c65b107204a5ebafb4e5e0240c85043655e43ae01",
+      "after": "7477f3805b034ccd87ff90ad32baa9259df0cd83fd50f1db39343417515469ee"
+    }
+  ],
   "webkit-ios10-bloecke": [
     {
       "path": "Source/JavaScriptCore/heap/FastMallocAlignedMemoryAllocator.cpp",
