@@ -899,5 +899,12 @@
       "before": "e2c058fdc48dbeb92df931cf6a5fc69a0958294f8d913afb131ac4303a366a3f",
       "after": "64a9a59fa229669f2ec55494d282d38ad37f9590dbbc711f02e29436d19bf3d4"
     }
+  ],
+  "webkit-ios10-media": [
+    {
+      "path": "Source/WebCore/rendering/adwaita/RenderThemeAdwaita.cpp",
+      "before": "cec0be540e9965eec9d88b7f7fc021bbb26e73b65365f34488a795beee2777c9",
+      "after": "c1e9afc0033d6b8e507d2f527e3785c1ff43646189bf99990e21b56ba3b0c88e"
+    }
   ]
 }
