@@ -30,7 +30,7 @@ esac
 yozora_webgl="${YOZORA_WEBGL:-ON}"
 # the malloc of ios 6 is slow under many small allocations, YOZORA_MALLOC=mimalloc uses the one webkit ships
 yozora_malloc_options="-DUSE_SYSTEM_MALLOC=ON"
-[[ "${YOZORA_MALLOC:-system}" != mimalloc ]] || yozora_malloc_options="-DUSE_SYSTEM_MALLOC=OFF -DUSE_MIMALLOC=ON -DMI_EXTRA_CPPDEFS=MI_DEFAULT_ARENA_RESERVE=32768L"
+[[ "${YOZORA_MALLOC:-system}" != mimalloc ]] || yozora_malloc_options="-DUSE_SYSTEM_MALLOC=OFF -DUSE_MIMALLOC=ON -DMI_NO_OPT_ARCH=ON -DMI_EXTRA_CPPDEFS=MI_DEFAULT_ARENA_RESERVE=32768L"
 # empty: the slice decides (arm64 uses the webassembly of javascriptcore, which the optimizing compiler needs, armv7 has an engine of its own)
 yozora_wasm_choice="${YOZORA_WASM:-}"
 [[ "${yozora_webgl}" == ON || "${yozora_webgl}" == OFF ]] || { echo 'yozora: YOZORA_WEBGL must be ON or OFF' >&2; exit 1; }
@@ -64,7 +64,7 @@ yozora_slices="${YOZORA_SLICES:-armv7 arm64}"
 [[ "${yozora_slices}" == "armv7 arm64" || "${yozora_slices}" == armv7 || "${yozora_slices}" == arm64 ]] || { echo 'yozora: YOZORA_SLICES must be armv7, arm64 or "armv7 arm64"' >&2; exit 1; }
 for YOZORA_SLICE in ${yozora_slices}; do
     export YOZORA_SLICE
-    export YOZORA_SLICE_MIN=7.0
+    export YOZORA_SLICE_MIN="${YOZORA_ARM64_MIN:-7.0}"
     [[ "${YOZORA_SLICE}" != armv7 ]] || export YOZORA_SLICE_MIN=6.0
     if [[ "${YOZORA_SLICE}" == armv7 ]]; then
         export YOZORA_SLICE_SDK="${YOZORA_SDK_V7:-${yozora_deps}/sdk/iPhoneOS-armv7.sdk}"
@@ -104,7 +104,9 @@ for YOZORA_SLICE in ${yozora_slices}; do
         if [[ "${yozora_wasm}" == ON ]]; then
             yozora_js_options="${yozora_js_options} -DENABLE_WEBASSEMBLY_BBQJIT=ON -DENABLE_WEBASSEMBLY_OMGJIT=ON"
         fi
-        yozora_flags="${yozora_flags} -mcpu=apple-a7"
+        yozora_flags="${yozora_flags} -mcpu=${YOZORA_ARM64_CPU:-apple-a7}"
+        # a build that counts what pages run, or one that uses the counts (ios10/pgo)
+        yozora_flags="${yozora_flags} ${YOZORA_PROFILE_FLAGS:-}"
     fi
     # a cmake tree keeps the absolute path it was configured under and cannot be moved: after the project moved, cmake fails or a new tree
     # is built from nothing, so say it here
@@ -127,7 +129,7 @@ for YOZORA_SLICE in ${yozora_slices}; do
     cmake -S "${yozora_source}" -B "${yozora_build}/${YOZORA_SLICE}" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="${yozora_root}/core/IOSToolchain.cmake" -DPORT=Yozora -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_CXX_FLAGS="${yozora_flags}" \
-        -DCMAKE_CXX_STANDARD_LIBRARIES="\"${yozora_runtime}/lib/libc++.a\" \"${yozora_runtime}/lib/libc++abi.a\"" \
+        -DCMAKE_CXX_STANDARD_LIBRARIES="\"${yozora_runtime}/lib/libc++.a\" \"${yozora_runtime}/lib/libc++abi.a\" ${YOZORA_PROFILE_LIBS:-}" \
         -DCMAKE_PROJECT_INCLUDE="${yozora_root}/core/WebCoreIOSProbe.cmake" \
         -DYOZORA_LLVM_SRC="${yozora_llvm}" -DYOZORA_DARWIN_ROOT="${yozora_root}/core/darwin" -DYOZORA_WEBCORE_ROOT="${yozora_root}/core/webcore" \
         -DYOZORA_ICU_ROOT="${yozora_icu}" -DRuby_EXECUTABLE="${yozora_ruby}" -DGPERF_EXECUTABLE="${yozora_gperf}" \
