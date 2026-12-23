@@ -1,6 +1,6 @@
 Package: com.aronsz26.webkit10
 Name: WebKit10
-Version: 1.0
+Version: 1.0.1
 Architecture: iphoneos-arm
 Description: current WebKit inside Safari, for 64-bit iPhones on iOS 10
  Safari on iOS 10 loads today's websites again. The app stays Apple's Safari, only the engine under it is new. Turn it off with the share button in Safari.

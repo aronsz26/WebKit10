@@ -37,6 +37,7 @@ If Safari crashes three times right after starting, it goes back to Apple's engi
 - Tested on one phone: iPhone SE (1st generation) with iOS 10.3.3, doubleH3lix
 - 64-bit devices only. Other iPhones on iOS 10 are untested, so are iPads. The iPhone 5s and 6 have half the memory of the SE, expect trouble with big sites
 - Jailbreak with MobileSubstrate
+- Meridian does not work yet: Safari may not read the engine there, so the package installs but nothing changes (seen on an iPhone 7)
 - About 145 MB of free space
 
 ## Known limitations
