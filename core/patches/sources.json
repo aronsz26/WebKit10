@@ -906,5 +906,40 @@
       "before": "cec0be540e9965eec9d88b7f7fc021bbb26e73b65365f34488a795beee2777c9",
       "after": "c1e9afc0033d6b8e507d2f527e3785c1ff43646189bf99990e21b56ba3b0c88e"
     }
+  ],
+  "webkit-ios10-mimalloc": [
+    {
+      "path": "Source/bmalloc/mimalloc/mimalloc/include/mimalloc/types.h",
+      "before": "764f00e99e75aa53d03aa56856197e053e5be281f9359b90afcfb874d613f5ce",
+      "after": "2b80b91fe90a6de5ca40496e51bba6756c344c98e687f1539eb56f1422cc45cd"
+    }
+  ],
+  "webkit-ios10-observers": [
+    {
+      "path": "Source/WebCore/dom/MutationObserver.cpp",
+      "before": "133c551453e802606047649715b0f0a433721685d927c390b1f011d4fe295bf4",
+      "after": "19c468532c3bc4c8704d6eeeabb11db833eb94761159c75d398e579a6af01f39"
+    }
+  ],
+  "webkit-ios10-observers2": [
+    {
+      "path": "Source/WebCore/dom/MutationObserverRegistration.cpp",
+      "before": "e5c605e366478f41f58b3a6fde5251c7f6248a2d8889d119b8e4e8ac9797de98",
+      "after": "c33c341d3b38abca7ebc8a67f4bc7bbceca3cea26753840ee3121147cbac6433"
+    }
+  ],
+  "webkit-ios10-bloecke": [
+    {
+      "path": "Source/JavaScriptCore/heap/FastMallocAlignedMemoryAllocator.cpp",
+      "before": "7466c682cca0ac51fb3a74a6aaa6ab534a08840b40bed0320aac5bb55961afa9",
+      "after": "4352d0535fbdee5d1cb37d63cb261c0c72bdf1f8348ce44b36f42fdae949389d"
+    }
+  ],
+  "webkit-ios10-jitplatz": [
+    {
+      "path": "Source/JavaScriptCore/jit/ExecutableAllocator.cpp",
+      "before": "73b1bea3824238537b1f226f87487e88e6deb2525eb468b1c80902a7186863ac",
+      "after": "b174f3e965b1c40fe1984e9299fb34dae94b95c410c567036d8bbba8153ce26f"
+    }
   ]
 }
