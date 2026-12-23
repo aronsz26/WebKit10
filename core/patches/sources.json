@@ -963,6 +963,20 @@
       "after": "651415c58aef72744c8f89f95e18eaff45b1636f8fd25bbe2c370ced7b895206"
     }
   ],
+  "webkit-ios10-treffer": [
+    {
+      "path": "Source/WebCore/rendering/StyledMarkedText.cpp",
+      "before": "e7f2d646ab4cbb60e9a5dfe229a88052b7c98038ea7e59a0fab18427ddf0bf28",
+      "after": "bba21844ff164ab2741b1e00d242062468af2e546bf3472822bdb06e3b1c0ec6"
+    }
+  ],
+  "webkit-ios10-treffer2": [
+    {
+      "path": "Source/WebCore/editing/CachedMatchFinder.cpp",
+      "before": "bcdd4b7309c3b9658b2f4c2ccb72a52fe54d9dc215259e2aba7e5f3dbcff6f4b",
+      "after": "82c1f5084a82408f0dafd44eb26853a41238b74b10332499233a5c7bb4eaeca7"
+    }
+  ],
   "webkit-ios10-bloecke": [
     {
       "path": "Source/JavaScriptCore/heap/FastMallocAlignedMemoryAllocator.cpp",
