@@ -1,5 +1,0 @@
-#!/bin/sh
-case "$1" in
-remove|purge) rm -rf /private/var/lib/webkit6 /var/mobile/Library/Preferences/com.aronsz26.webkit6.safari*;;
-esac
-exit 0
