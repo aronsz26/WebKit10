@@ -90,6 +90,10 @@ scripts/ios10/build_deb.sh
 
 The package ends up in `$WEBKIT10_ROOT`.
 
+## AI disclosure
+
+The code WebKit10 adds to Yozora was written mostly with Claude Code, under my direction and tested on my own devices.
+
 ## Credits and license
 
 WebKit10 is a modified version of [Yozora](https://github.com/sqmrak/yozora) by sqmrak and contributors, who ported WebKit to old iOS. Without that work this would not exist. Changed in December 2026: built into the Safari of iOS 10 instead of a browser of its own, touch and pointer events, find on page, memory, loading and font fixes. Yozora's own readme is in [docs/yozora.md](docs/yozora.md).
