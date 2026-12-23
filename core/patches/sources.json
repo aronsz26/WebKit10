@@ -1005,6 +1005,48 @@
       "after": "4352d0535fbdee5d1cb37d63cb261c0c72bdf1f8348ce44b36f42fdae949389d"
     }
   ],
+  "webkit-ios10-zeiger": [
+    {
+      "path": "Source/WebCore/page/EventHandler.cpp",
+      "before": "4c61726ec51ca7786de7564286660fb2b10b5ee0828155bb940ddc52c696e463",
+      "after": "329c5b202d17cb69a74b3f6cd91306fda13edb34fc51f33b41e8fb82dae23495"
+    }
+  ],
+  "webkit-ios10-zeiger2": [
+    {
+      "path": "Source/WebCore/page/PointerCaptureController.h",
+      "before": "661e8c29a1a687c0e6ea8df9b4a38de908994ea308526e2a0442378d79633216",
+      "after": "10188eac50eadc0f8c4f92e51b3de4195020ccff683909458e83b23b5ef3480f"
+    }
+  ],
+  "webkit-ios10-zeiger3": [
+    {
+      "path": "Source/WebCore/page/PointerCaptureController.cpp",
+      "before": "a7142aeb17bb22a01889e8b84759ac9a0b8e054b0ae04cb93553635c3bb8af82",
+      "after": "dae5b4bbebad5df4c9ca6ac08ff950a5e0404ed5eb0404c2b1b91ea53e426eb3"
+    }
+  ],
+  "webkit-ios10-zeiger4": [
+    {
+      "path": "Source/WebCore/dom/PointerEvent.h",
+      "before": "2f8cc5632733ee0a7f177baac6ad8d3674d8fc76f277f33efb84f8a1cf085982",
+      "after": "48baf9e68bb629bcd7050eb7e5c3bdf27c89a4ab29b41fa8812fd98b0ee58270"
+    }
+  ],
+  "webkit-ios10-zeiger5": [
+    {
+      "path": "Source/WebCore/dom/glib/PointerEventGLib.cpp",
+      "before": "127c22e25bda993c87bee0f8ab6c234e1296dfe1b9550933b881668a1bed8a4c",
+      "after": "6ba55e96d609fd5006b20b073de7afddb25d20039703cccb669877e408342e8d"
+    }
+  ],
+  "webkit-ios10-zeiger6": [
+    {
+      "path": "Source/WebCore/SourcesYozora.txt",
+      "before": "30766f96c262f01f31a677c8c69ab2dc787d36229b6834df764676b8a89024cd",
+      "after": "41ca01760a32a4e5b87995b9d555a86b55cd37e0bd9717d2335a716db485ad90"
+    }
+  ],
   "webkit-ios10-jitplatz": [
     {
       "path": "Source/JavaScriptCore/jit/ExecutableAllocator.cpp",
