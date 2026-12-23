@@ -567,7 +567,9 @@ public:
     }
     bool canHandleRequest(const ResourceRequest& request) const final
     {
-        return request.url().protocolIsInHTTPFamily() || request.url().isAboutBlank() || request.url().isAboutSrcDoc();
+        return request.url().protocolIsInHTTPFamily() || request.url().isAboutBlank() || request.url().isAboutSrcDoc()
+            // made by the page itself. webcore keeps data addresses of a page out of the main frame
+            || request.url().protocolIsBlob() || request.url().protocolIsData();
     }
     bool canShowMIMEType(const String& type) const final
     {
@@ -611,13 +613,25 @@ public:
         }
         if (core_offer_external(m_core, action, request, m_frame.isMainFrame(), mode == PolicyDecisionMode::Asynchronous, decision))
             return;
-        bool allowed = canHandleRequest(request) && request.url().user().isEmpty() && request.url().password().isEmpty() && request.url().string().length() < 4096;
+        // webcore leaves the attribute out when the file is of another origin
+        if (!action.downloadAttribute().isNull() && (request.url().protocolIsInHTTPFamily() || request.url().protocolIsData() || request.url().protocolIsBlob())) {
+            decision(PolicyAction::Download);
+            return;
+        }
+        bool allowed = canHandleRequest(request) && request.url().user().isEmpty() && request.url().password().isEmpty() && (request.url().protocolIsData() || request.url().string().length() < 4096);
         if (!allowed)
             yozora_core_message(m_core, "Неподдерживаемый адрес страницы");
         decision(allowed ? PolicyAction::Use : PolicyAction::Ignore);
     }
     void dispatchDecidePolicyForResponse(const ResourceResponse& response, const ResourceRequest&, const String&, FramePolicyFunction&& decision) final
     {
+        // an answer without content leaves the open page as it is, it was offered as an empty file
+        if (response.httpStatusCode() == 204 || response.httpStatusCode() == 205) {
+            decision(PolicyAction::Ignore);
+            if (m_frame.isMainFrame())
+                core_nav_downloaded(m_core);
+            return;
+        }
         bool supported = canShowMIMEType(response.mimeType());
         // a file the page offers as an attachment, or one that no viewer here can show, is saved. a frame inside a page only ignores it
         bool download = m_frame.isMainFrame() && (response.isAttachment() || !supported);

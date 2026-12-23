@@ -11,6 +11,7 @@
 #include "NotificationClient.h"
 #include "UserContentProvider.h"
 #include "GraphicsLayer.h"
+#include "ScrollSnapOffsetsInfo.h"
 #include "YozoraRaster.h"
 #include <atomic>
 #include <pthread.h>
@@ -133,6 +134,20 @@ struct yozora_core {
     // the last long press selected nothing and opened no sheet (the finger was on a button, a checkbox or a
     // frame), so the release has to click it
     bool press_passes_through { false };
+    // the page has a finger that came down and did not leave yet. its touchstart was cancelled by the page, it is held long enough for a
+    // press, and the way it may scroll the page by touch-action
+    bool touch_open { false };
+    bool touch_start_prevented { false };
+    bool touch_held { false };
+    bool touch_decided { false };
+    bool touch_scrolls_x { true };
+    bool touch_scrolls_y { true };
+    bool touch_zooms { true };
+    // a second finger beside it
+    bool second_open { false };
+    WebCore::IntPoint second_last { };
+    WebCore::IntPoint touch_from { };
+    WebCore::IntPoint touch_last { };
     // a media element got or lost its stream, or showed its first picture: the video places are published again at the next pass
     bool media_dirty { false };
     bool suspended { false };
@@ -183,6 +198,7 @@ struct yozora_core {
         bool scroll_pending { false };
         // the page called preventDefault on a touch event of the gesture in progress: the interface must not scroll under the finger
         bool touch_claimed { false };
+        bool pinch_claimed { false };
         uint64_t scroll_revision { 0 };
         // questions for the user that the interface has not taken yet
         std::deque<yozora_auth_request> auth_requests;
@@ -204,6 +220,8 @@ struct yozora_core {
         bool geolocation_accuracy { false };
         bool desktop { false };
         yozora_find_state find { };
+        // searches asked for and not done yet
+        int finds_pending { 0 };
         // what the user has selected as of the last pass
         yozora_selection selection { };
         // blocks that scroll on their own as of the last layout, in document points. the movement the
@@ -215,7 +233,10 @@ struct yozora_core {
             int left { 0 }, top { 0 }, max_left { 0 }, max_top { 0 };
             int pending_x { 0 }, pending_y { 0 };
             bool scrolls_x { false }, scrolls_y { false };
+            // the places it comes to rest at, null for the most part
+            std::shared_ptr<const WebCore::LayoutScrollSnapOffsetsInfo> snap;
         };
+        std::shared_ptr<const WebCore::LayoutScrollSnapOffsetsInfo> page_snap;
         std::vector<Scroller> scrollers;
         int scrollers_scroll_x { 0 };
         int scrollers_scroll_y { 0 };
