@@ -296,7 +296,11 @@ NSArray *YZSafariStateItems(NSData *data, NSInteger *current) {
         [page pumpAtTime:link.timestamp];
         busy = busy || (page.shown && [page busy]);
     }
-    NSInteger interval = busy ? 1 : 3;
+    static CFTimeInterval lastBusy;
+    if (busy)
+        lastBusy = link.timestamp;
+    // a page that rests is looked at less often. a finger ends that at once
+    NSInteger interval = busy ? 1 : link.timestamp - lastBusy < 1 ? 3 : 5;
     if (link.frameInterval != interval)
         link.frameInterval = interval;
 }
@@ -1776,6 +1780,11 @@ enum { YZEntryDocument = 24, YZEntryItem = 48 };
     if (_core)
         yozora_core_tap(_core, (int)point.x, (int)point.y);
 }
+- (void)pageViewTouched:(YZPageView *)view {
+    (void)view;
+    YZLink.frameInterval = 1;
+}
+
 - (void)pageViewDidScroll:(YZPageView *)view { (void)view; }
 - (void)pageViewDidChangeRasterFactor:(YZPageView *)view {
     (void)view;
