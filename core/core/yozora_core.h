@@ -18,8 +18,13 @@ typedef struct yozora_core yozora_core;
 /* called on the core thread with plain text valid for the duration of the call */
 void yozora_set_clipboard_writer(void (*writer)(const char *bytes, size_t length));
 typedef enum { YOZORA_LOAD_IDLE, YOZORA_LOAD_LOADING, YOZORA_LOAD_COMPLETE, YOZORA_LOAD_FAILED } yozora_load_state;
-typedef enum { YOZORA_PAGE_ERROR_OTHER, YOZORA_PAGE_ERROR_DNS, YOZORA_PAGE_ERROR_CONNECTION, YOZORA_PAGE_ERROR_TIMEOUT, YOZORA_PAGE_ERROR_TLS, YOZORA_PAGE_ERROR_INTERRUPTED } yozora_page_error;
+typedef enum { YOZORA_PAGE_ERROR_OTHER, YOZORA_PAGE_ERROR_DNS, YOZORA_PAGE_ERROR_CONNECTION, YOZORA_PAGE_ERROR_TIMEOUT, YOZORA_PAGE_ERROR_TLS, YOZORA_PAGE_ERROR_INTERRUPTED, YOZORA_PAGE_ERROR_CERTIFICATE } yozora_page_error;
 yozora_page_error yozora_core_page_error(yozora_core *core);
+/* after YOZORA_PAGE_ERROR_CERTIFICATE: the address that was refused */
+const char *yozora_core_refused_address(yozora_core *core);
+/* the person goes on to a server whose certificate does not check out. holds for the certificate it showed and until the process ends,
+   0 when none was seen there */
+int yozora_accept_certificate(const char *address);
 /* what the phone is: the core sizes its caches, tiles and decoding threads from it */
 typedef struct {
     unsigned cores;
@@ -439,6 +444,9 @@ int yozora_set_site_data(const char *directory, char *error, size_t capacity);
 void yozora_flush_site_data(void);
 /* forgets every cookie and all local storage, logins included */
 void yozora_clear_site_data(void);
+/* how the phone is held: 0, 90 (home button right), -90 or 180. pages find it as window.orientation and get orientationchange.
+   call it after the new size */
+void yozora_core_set_orientation(yozora_core *core, int degrees);
 /* the Cookie header the current session (the profile's, or the private one while it is on) would send to the
    address: name=value pairs, HttpOnly and Secure ones included. returns its length, 0 when none match or the
    address is not valid, -1 when it does not fit capacity (out is empty then). waits for the core thread, call it

@@ -86,6 +86,7 @@
 #include "ThreadableWebSocketChannel.h"
 #include "WebTransportSession.h"
 #include "StorageSessionProvider.h"
+#include "ScriptController.h"
 #include "Scrollbar.h"
 #include "StringWithDirection.h"
 #include "TextCheckerClient.h"
@@ -219,6 +220,34 @@ private:
 
     YozoraTextCheckerClient m_textChecker;
 };
+
+// webkitgtk is built without orientation events, pages for the phone ask for them: window.orientation and orientationchange
+static std::atomic<int> page_orientation { 0 };
+static void tell_orientation(LocalFrame& frame, bool turned)
+{
+    auto degrees = String::number(page_orientation.load());
+    // a page that already has it hears nothing
+    frame.script().executeScriptIgnoringException(makeString("if(window.orientation!=="_s, degrees, "){Object.defineProperty(window,'orientation',{value:"_s, degrees, ",enumerable:true,configurable:true});"_s,
+        turned ? "(function(){var e=new Event('orientationchange'),f=window.onorientationchange;if(typeof f=='function')try{f.call(window,e)}catch(x){setTimeout(function(){throw x})}window.dispatchEvent(e)})()}"_s
+            : "if(!('onorientationchange' in window))window.onorientationchange=null}"_s), JSC::SourceTaintedOrigin::Untainted);
+}
+extern "C" void yozora_core_set_orientation(yozora_core* core, int degrees)
+{
+    if (!core || (degrees != 0 && degrees != 90 && degrees != -90 && degrees != 180))
+        return;
+    page_orientation = degrees;
+    YozoraCoreThread::post([core] {
+        if (!yozora_core_is_live(core) || !core->page)
+            return;
+        Vector<Ref<LocalFrame>> frames;
+        for (RefPtr<Frame> frame = core->page->localMainFrame(); frame; frame = frame->tree().traverseNext()) {
+            if (RefPtr local = dynamicDowncast<LocalFrame>(frame.get()))
+                frames.append(local.releaseNonNull());
+        }
+        for (auto& frame : frames)
+            tell_orientation(frame, true);
+    });
+}
 
 // the user agent the person chose, empty text means the one of the port. a string is never freed once published: the stream
 // proxy keeps the pointer it was given, a request on a network thread may still read an older one, and a person changes
@@ -563,6 +592,7 @@ public:
             yozora_wasm_js_install(::toRef(static_cast<JSC::JSGlobalObject*>(global)));
 #endif
         yozora_install_gamepad(m_frame, world);
+        tell_orientation(m_frame, false);
         YozoraUserscripts::inject(m_frame);
     }
     bool canHandleRequest(const ResourceRequest& request) const final
@@ -825,6 +855,9 @@ private:
                 case CURLE_COULDNT_CONNECT: m_core.page_error = YOZORA_PAGE_ERROR_CONNECTION; break;
                 case CURLE_OPERATION_TIMEDOUT: m_core.page_error = YOZORA_PAGE_ERROR_TIMEOUT; break;
                 case CURLE_PEER_FAILED_VERIFICATION:
+                    m_core.page_error = YOZORA_PAGE_ERROR_CERTIFICATE;
+                    m_core.refused = error.failingURL().string().utf8();
+                    break;
                 case CURLE_SSL_CONNECT_ERROR:
                 case CURLE_SSL_CERTPROBLEM: m_core.page_error = YOZORA_PAGE_ERROR_TLS; break;
                 case CURLE_RECV_ERROR:

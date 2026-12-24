@@ -1,3 +1,4 @@
+#import "../app/YZCompat.h"
 #import "YZSafari10.h"
 #import "../app/YZSettings.h"
 #import "../app/YZStrings.h"
@@ -43,7 +44,15 @@ NSString *YZSafariText(NSString *english) {
                 @"Diese Seite bleibt ohne ihre großen Skripte leer. Sie brauchen viel Speicher und machen das iPhone langsam.",
                 @"This page stays empty without its large scripts. They need a lot of memory and make the iPhone slow.",
                 @"Seite kann nicht geöffnet werden", @"Cannot Open Page", @"Darf diese Website deinen aktuellen Ort verwenden?",
-                @"May this website use your current location?", @"Keine App auf diesem iPhone öffnet diese Datei.", @"No app on this iPhone opens this file.", @"OK", @"OK", nil];
+                @"May this website use your current location?", @"Keine App auf diesem iPhone öffnet diese Datei.", @"No app on this iPhone opens this file.",
+                @"Serveridentität kann nicht überprüft werden", @"Cannot Verify Server Identity", @"Fortfahren", @"Continue",
+                @"Safari kann die Identität von „%@“ nicht überprüfen. Möchtest du trotzdem fortfahren?", @"Safari can’t verify the identity of “%@”. Would you like to continue anyway?",
+                @"Safari kann die Seite nicht öffnen, da der Server nicht gefunden werden kann.", @"Safari cannot open the page because the server cannot be found.",
+                @"Safari kann die Seite nicht öffnen, da keine Verbindung zum Server aufgebaut werden konnte.", @"Safari cannot open the page because it could not connect to the server.",
+                @"Safari kann die Seite nicht öffnen, da der Server nicht mehr reagiert.", @"Safari could not open the page because the server stopped responding.",
+                @"Safari kann die Seite nicht öffnen, da keine sichere Verbindung zum Server aufgebaut werden konnte.", @"Safari cannot open the page because it could not establish a secure connection to the server.",
+                @"Safari kann die Seite nicht öffnen, da die Netzwerkverbindung unterbrochen wurde.", @"Safari cannot open the page because the network connection was lost.",
+                @"OK", @"OK", nil];
     }
     NSString *text = [german objectForKey:english];
     return text ? text : english;
@@ -107,6 +116,8 @@ static CADisplayLink *YZLink;
     UIAlertView *_alert;
     int _alertKind;
     unsigned _alertID;
+    NSString *_refused; // the address whose certificate the question is about
+    int _held; // window.orientation of the page + 1, 0 before the first size
     UIActionSheet *_sheet;
     NSString *_sheetLink;
     NSString *_sheetImage;
@@ -154,7 +165,7 @@ static CADisplayLink *YZLink;
 - (BOOL)busy;
 @end
 
-enum { YZAlertAuth = 1, YZAlertPlace, YZAlertScripts, YZAlertFailure, YZAlertScript };
+enum { YZAlertAuth = 1, YZAlertPlace, YZAlertScripts, YZAlertFailure, YZAlertScript, YZAlertCertificate };
 
 #pragma mark the list of a tab
 
@@ -510,6 +521,7 @@ static void YZStartEngine(void) {
     [_title release];
     [_target release];
     [_items release];
+    [_refused release];
     [_findText release];
     [_photos release];
     [_sheetLink release];
@@ -1044,6 +1056,14 @@ enum { YZEntryDocument = 24, YZEntryItem = 48 };
     [self layout];
 }
 
+- (void)tellHeld {
+    int held = YZPageDegrees() + 1;
+    if (held == _held)
+        return;
+    _held = held;
+    yozora_core_set_orientation(_core, held - 1);
+}
+
 - (void)layout {
     CGSize size = _web.bounds.size;
     if (!_core || size.width < 1 || size.height < 1)
@@ -1072,8 +1092,10 @@ enum { YZEntryDocument = 24, YZEntryItem = 48 };
     height = MAX((CGFloat)80, floor(height));
     float raster = _view.rasterFactor;
     BOOL first = _coreSize.width < 1;
-    if (!first && fabs(_coreSize.width - width) < 1 && fabs(_coreSize.height - height) < 1 && raster == _coreRaster)
+    if (!first && fabs(_coreSize.width - width) < 1 && fabs(_coreSize.height - height) < 1 && raster == _coreRaster) {
+        [self tellHeld];
         return;
+    }
     // it gets lower only when the finger let go
     if (!first && !turned && raster == _coreRaster && height < _coreSize.height && _view.active)
         return;
@@ -1081,6 +1103,7 @@ enum { YZEntryDocument = 24, YZEntryItem = 48 };
     _coreRaster = raster;
     float scale = _view.contentScaleFactor;
     yozora_core_resize_display(_core, (unsigned)width, (unsigned)height, scale, scale * raster);
+    [self tellHeld];
     if (typing)
         yozora_core_reveal_input(_core);
 }
@@ -1341,8 +1364,31 @@ enum { YZEntryDocument = 24, YZEntryItem = 48 };
     // an address without its www or com is tried in the ways Safari has for it, that begins inside the call
     BOOL others = [YZIvar([self document], "_fallbackURLs") count] > 0;
     [self finishLoadingFailed:YES];
-    if (!others)
-        [self tell:text];
+    if (others)
+        return;
+    switch (yozora_core_page_error(_core)) {
+    case YOZORA_PAGE_ERROR_CERTIFICATE:
+        [self askAboutCertificate:[NSString stringWithUTF8String:yozora_core_refused_address(_core)]];
+        return;
+    case YOZORA_PAGE_ERROR_DNS: text = YZSafariText(@"Safari cannot open the page because the server cannot be found."); break;
+    case YOZORA_PAGE_ERROR_CONNECTION: text = YZSafariText(@"Safari cannot open the page because it could not connect to the server."); break;
+    case YOZORA_PAGE_ERROR_TIMEOUT: text = YZSafariText(@"Safari could not open the page because the server stopped responding."); break;
+    case YOZORA_PAGE_ERROR_TLS: text = YZSafariText(@"Safari cannot open the page because it could not establish a secure connection to the server."); break;
+    case YOZORA_PAGE_ERROR_INTERRUPTED: text = YZSafariText(@"Safari cannot open the page because the network connection was lost."); break;
+    default: break;
+    }
+    [self tell:text];
+}
+
+// a router or a disk at home has a certificate of its own making
+- (void)askAboutCertificate:(NSString *)address {
+    NSString *host = [[NSURL URLWithString:address] host];
+    if (_alert || !_shown || !host)
+        return;
+    [_refused release];
+    _refused = [address copy];
+    [self askKind:YZAlertCertificate title:YZSafariText(@"Cannot Verify Server Identity")
+          message:[NSString stringWithFormat:YZSafariText(@"Safari can’t verify the identity of “%@”. Would you like to continue anyway?"), host] confirm:YZSafariText(@"Continue")];
 }
 
 #pragma mark questions
@@ -1371,6 +1417,8 @@ enum { YZEntryDocument = 24, YZEntryItem = 48 };
         yozora_core_auth_respond(_core, _alertID, confirmed ? [user ? user : @"" UTF8String] : NULL, confirmed ? [password ? password : @"" UTF8String] : NULL);
     } else if (_core && _alertKind == YZAlertPlace)
         yozora_core_geolocation_answer(_core, _alertID, confirmed);
+    else if (_core && _alertKind == YZAlertCertificate && confirmed && yozora_accept_certificate([_refused UTF8String]))
+        [self loadURL:[NSURL URLWithString:_refused]];
     else if (_core && _alertKind == YZAlertScripts && confirmed)
         [self toggleLargeScripts];
     else if (_core && _alertKind == YZAlertScript)

@@ -17,6 +17,7 @@
 #include "YozoraLoaderStrategy.h"
 #include "CurlContext.h"
 #include "CurlSSLHandle.h"
+#include "CurlSSLVerifier.h"
 #include "CommonVM.h"
 #include "Document.h"
 #include "DocumentMarker.h"
@@ -67,6 +68,7 @@
 #include "PageConfiguration.h"
 #include "PlatformScreen.h"
 #include "RenderBox.h"
+#include "ContainerNodeInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderLayer.h"
 #include "RenderLayerScrollableArea.h"
@@ -366,8 +368,12 @@ static bool initialize_process(const char* fonts, const char* roots, char* error
         std::snprintf(error, capacity, "Не найден набор корневых сертификатов");
         return false;
     }
-    if (!initializeYozoraFonts(fonts, error, capacity))
+    static bool failed = false;
+    if (failed) {
+        std::snprintf(error, capacity, "cannot read the fonts");
         return false;
+    }
+    startYozoraFonts(fonts);
     auto limits = memory_limits();
     initialize_javascript_on_core();
     WTF::initializeMainThread();
@@ -403,6 +409,11 @@ static bool initialize_process(const char* fonts, const char* roots, char* error
 #endif
     yozora_translate_set_roots(roots);
     yozora_media_install();
+    if (!yozoraFontManager()) {
+        failed = true;
+        std::snprintf(error, capacity, "cannot read the fonts");
+        return false;
+    }
     ready = true;
     return true;
 }
@@ -1311,6 +1322,7 @@ static int desktop_zoom_percent(const yozora_core& core)
 // the desktop mode has its own width
 void core_viewport_changed(yozora_core& core, float width)
 {
+    core.viewport_free = !(width > 0);
     if (core.desktop)
         return;
     int percent = yozora_zoom_for_viewport(static_cast<int>(core.width), width);
@@ -1319,6 +1331,43 @@ void core_viewport_changed(yozora_core& core, float width)
     core.viewport_zoom_percent = percent;
     yozora_log(YOZORA_LOG_INFO, "view", "the viewport tag asks for %d points, the page is shown at %d percent", static_cast<int>(width), percent);
     yozora_core_set_page_zoom(&core, percent, 0);
+}
+
+// a page from before phones: it wraps at the width of the view, and what does not fit there, a wide table for example, would be out of reach. such a
+// page is laid out as wide as it wants to be and scaled to the view
+static void fit_wide_page(yozora_core& core)
+{
+    if (!core.viewport_free || core.desktop || core.viewport_zoom_percent != YOZORA_ZOOM_DEFAULT || core.page_zoom_percent != YOZORA_ZOOM_DEFAULT)
+        return;
+    auto* frame = core.page->localMainFrame();
+    RefPtr view = frame ? frame->view() : nullptr;
+    if (!view || !frame->document())
+        return;
+    frame->document()->updateLayout();
+    int wide = view->contentsWidth();
+    if (wide > static_cast<int>(core.width) + 8) {
+        core.fitted_width = std::min(wide + 4, 1280);
+        core_viewport_changed(core, core.fitted_width);
+        core.viewport_free = true;
+    }
+}
+
+// the phone was turned: what filled the old width has to fill the new one
+static void fit_new_width(yozora_core& core)
+{
+    RefPtr frame = core.page->localMainFrame();
+    RefPtr document = frame ? frame->document() : nullptr;
+    if (!document || core.desktop)
+        return;
+    auto arguments = document->viewportArguments();
+    float width = yozora_zoom_viewport_width(static_cast<int>(core.width), arguments.width, arguments.zoom, arguments.minZoom, arguments.maxZoom);
+    if (width > 0)
+        core_viewport_changed(core, width);
+    else if (core.viewport_zoom_percent != YOZORA_ZOOM_DEFAULT) {
+        core_viewport_changed(core, core.fitted_width);
+        core.viewport_free = true;
+    } else
+        fit_wide_page(core);
 }
 
 // when the last page took the place of another one, 0 once its garbage is gone
@@ -1353,7 +1402,8 @@ void core_nav_committed(yozora_core& core, const URL& url)
     core.committed = true;
     core.document_shown = true;
     core.title = CString();
-    core.secure = url.protocolIs("https"_s);
+    // no lock for a server that was let through
+    core.secure = url.protocolIs("https"_s) && !hasAcceptedCertificate(url.hostAndPort());
     refresh_history_flags(core);
 }
 
@@ -1363,6 +1413,7 @@ void core_nav_finished(yozora_core& core)
     core.state = YOZORA_LOAD_COMPLETE;
     core.progress = 1;
     core.dirty = true;
+    fit_wide_page(core);
     YozoraScriptLimits::fillPictures(core);
     YozoraScriptLimits::noteEmptyPage(core);
     // late requests of a finished page, such as a script's fetch, are ordinary ones
@@ -1413,6 +1464,68 @@ void core_set_title(yozora_core& core, const String& title)
 }
 static std::atomic<int> economy_raster { 0 };
 
+// what is read when the phone turns: the first thing near the top that belongs to the page and not to a bar that stays in place
+struct ReadPlace {
+    RefPtr<Element> element;
+    float part { 0 };
+    int below { 0 };
+};
+
+static ReadPlace read_place(yozora_core& core)
+{
+    RefPtr frame = core.page->localMainFrame();
+    RefPtr view = frame ? frame->view() : nullptr;
+    if (!view || !frame->document())
+        return { };
+    pthread_mutex_lock(&core.lock);
+    int scroll = core.shared.scroll_y, top = core.shared.scroll_min;
+    pthread_mutex_unlock(&core.lock);
+    if (scroll <= top)
+        return { };
+    for (int step = 1; step < 6; ++step) {
+        int below = static_cast<int>(core.height) * step / 10;
+        auto hit = frame->eventHandler().hitTestResultAtPoint(IntPoint(core.width / 3, scroll + below), { HitTestRequest::Type::ReadOnly });
+        RefPtr node = hit.innerNode();
+        RefPtr element = dynamicDowncast<Element>(node.get());
+        if (node && !element)
+            element = node->parentElement();
+        if (!element || !element->renderer() || element == frame->document()->documentElement() || element == frame->document()->bodyOrFrameset())
+            continue;
+        bool stays = false;
+        for (auto* renderer = element->renderer(); renderer && !stays; renderer = renderer->parent())
+            stays = renderer->isFixedPositioned() || renderer->isStickilyPositioned();
+        auto rect = element->renderer()->absoluteBoundingBoxRect();
+        if (stays || rect.height() <= 0 || rect.height() > 3 * static_cast<int>(core.height))
+            continue;
+        return { element, static_cast<float>(scroll + below - rect.y()) / rect.height(), below };
+    }
+    return { };
+}
+
+static void return_to_place(yozora_core& core, const ReadPlace& place)
+{
+    RefPtr frame = core.page->localMainFrame();
+    RefPtr view = frame ? frame->view() : nullptr;
+    if (!view || !place.element)
+        return;
+    view->updateLayoutAndStyleIfNeededRecursive();
+    if (!place.element->renderer())
+        return;
+    auto rect = place.element->renderer()->absoluteBoundingBoxRect();
+    int minimum = view->minimumScrollPosition().y(), maximum = view->maximumScrollPosition().y();
+    int target = std::clamp(static_cast<int>(rect.y() + place.part * rect.height()) - place.below, minimum, std::max(minimum, maximum));
+    auto position = view->scrollPosition();
+    position.setY(target);
+    view->setScrollPosition(position);
+    pthread_mutex_lock(&core.lock);
+    core.shared.scroll_y = target;
+    core.shared.scroll_min = minimum;
+    core.shared.scroll_max = maximum;
+    core.shared.scroll_pending = false;
+    pthread_mutex_unlock(&core.lock);
+    core.rendering = true;
+}
+
 static void core_resize(yozora_core& core, unsigned width, unsigned height, float device_scale, float scale)
 {
     if (core.width == width && core.height == height && core.page->deviceScaleFactor() == device_scale && core.scale == scale)
@@ -1424,6 +1537,11 @@ static void core_resize(yozora_core& core, unsigned width, unsigned height, floa
         core.raster->reset();
     core.recorded_scene.reset();
     core.scale = scale;
+    bool turned = core.width != width;
+    ReadPlace place;
+    if (turned)
+        place = read_place(core);
+    int zoom = core.viewport_zoom_percent;
     core.width = width;
     core.height = height;
     core.page->setDeviceScaleFactor(device_scale);
@@ -1434,6 +1552,12 @@ static void core_resize(yozora_core& core, unsigned width, unsigned height, floa
         view->setNeedsLayoutAfterViewConfigurationChange();
     }
     update_screen(width, height);
+    if (turned) {
+        fit_new_width(core);
+        // a new zoom keeps the row at the top by itself
+        if (core.viewport_zoom_percent == zoom)
+            return_to_place(core, place);
+    }
     core.dirty = true;
 }
 
@@ -1765,6 +1889,7 @@ static void publish_state(yozora_core& core)
         shared.download_navigation = core.download_navigation;
         shared.progress = core.progress;
         shared.page_error = core.page_error;
+        shared.refused = core.refused.data() ? core.refused.data() : "";
         while (!core.download_events.empty()) {
             if (shared.download_events.size() >= 32) {
                 yozora_log(YOZORA_LOG_WARN, "download", "the interface did not read a download event");
@@ -3754,6 +3879,22 @@ extern "C" const char* yozora_core_url(yozora_core* core)
     core->ui_url = core->shared.url;
     pthread_mutex_unlock(&core->lock);
     return core->ui_url.c_str();
+}
+
+extern "C" const char* yozora_core_refused_address(yozora_core* core)
+{
+    if (!core)
+        return "";
+    pthread_mutex_lock(&core->lock);
+    core->ui_refused = core->shared.refused;
+    pthread_mutex_unlock(&core->lock);
+    return core->ui_refused.c_str();
+}
+
+extern "C" int yozora_accept_certificate(const char* address)
+{
+    URL url { String::fromUTF8(address ? address : "") };
+    return url.protocolIs("https"_s) && acceptSeenCertificate(url.hostAndPort());
 }
 
 extern "C" const char* yozora_core_title(yozora_core* core)
