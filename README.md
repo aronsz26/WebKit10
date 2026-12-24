@@ -22,6 +22,8 @@ It is the iOS 10 sibling of [WebKit6](https://github.com/aronsz26/WebKit6).
 - YouTube, other videos and full screen
 - Touch on pages that draw or drag: maps zoom with two fingers, chess boards, Excalidraw, sliders, galleries that snap
 - Pop-ups, `alert()` and `confirm()`, select lists, date and file pickers, long press menus, downloads
+- Turning the phone keeps your place on the page (1.0.3 beta)
+- Safari asks about a certificate it does not know (1.0.3 beta)
 - About 100 sites were opened and looked at on the SE, almost all of them work
 
 Heavy pages load as fast as with Apple's engine or faster, light ones take a bit longer.
@@ -42,6 +44,7 @@ If Safari crashes three times right after starting, it goes back to Apple's engi
 
 ## Known limitations
 
+- Silent videos do not start on their own, so the top of apple.com can stay empty
 - Only Safari changes. Mail, the App Store and web views in other apps keep Apple's WebKit
 - AVIF pictures and service workers are missing
 - Big sites need a lot of memory. A chess game on chess.com takes about 800 MB, iOS ends Safari at 1400 MB on the SE
@@ -51,6 +54,8 @@ If Safari crashes three times right after starting, it goes back to Apple's engi
 - Not tested yet: signing in, paying, long everyday use
 
 ## Installation
+
+The stable version is 1.0.2. 1.0.3 is a beta and only on the releases page, marked as pre-release.
 
 Add `http://cydia.classicproject.app/` in Cydia under Sources and install WebKit10. Or get the `.deb` from the [releases](https://github.com/aronsz26/WebKit10/releases) and install it with Filza, or over ssh with `dpkg -i`.
 
